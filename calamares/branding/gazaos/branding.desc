@@ -1,0 +1,35 @@
+---
+componentName: gazaos
+welcomeStyleCalamares: false
+welcomeExpandingLogo: true
+windowExpanding: normal
+windowSize: 960px,620px
+windowPlacement: center
+
+strings:
+  productName: GazaOS
+  shortProductName: GazaOS
+  version: 26.04 LTS
+  shortVersion: "26.04"
+  versionedName: GazaOS 26.04 LTS (Olive)
+  shortVersionedName: GazaOS 26.04
+  bootloaderEntryName: GazaOS
+  productUrl: https://gazaos.org/
+  supportUrl: https://gazaos.org/support
+  knownIssuesUrl: https://github.com/gazaos/gazaos/issues
+  releaseNotesUrl: https://gazaos.org/releases/26.04
+
+images:
+  productBanner: "banner.png"
+  productIcon: "logo.png"
+  productLogo: "logo.png"
+  productWelcome: "welcome.png"
+
+slideshow: "show.qml"
+slideshowAPI: 2
+
+style:
+  SidebarBackground: "#0b2029"
+  SidebarText: "#cbd5e1"
+  SidebarTextCurrent: "#ffffff"
+  SidebarBackgroundCurrent: "#10b981"

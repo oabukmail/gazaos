@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Install GazaOS 26.04 LTS
+GenericName=System Installer
+Comment=Install GazaOS 26.04 LTS permanently to your computer
+Exec=/usr/local/bin/gazaos-install
+Icon=gazaos-logo
+Terminal=false
+Categories=System;
+Keywords=calamares;install;gazaos;system;
+StartupNotify=true

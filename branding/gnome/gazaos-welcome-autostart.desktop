@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=GazaOS First Boot & Welcome
+Comment=Run first-boot setup and launch GazaOS Welcome
+Exec=/usr/local/bin/gazaos-firstboot
+Icon=gazaos-logo
+Terminal=false
+Categories=System;Utility;
+X-GNOME-Autostart-enabled=true
+NoDisplay=true

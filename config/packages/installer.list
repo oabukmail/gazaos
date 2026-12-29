@@ -1,0 +1,8 @@
+# Calamares GUI Installer (Qt6 / KF6 on Ubuntu 26.04 LTS) & Disk Partitioning Stack
+calamares
+qml6-module-qtquick
+qml6-module-qtquick-window
+qml6-module-qtquick-controls
+qml6-module-qtquick-layouts
+squashfs-tools
+rsync

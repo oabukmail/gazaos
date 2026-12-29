@@ -1,0 +1,80 @@
+# GazaOS 26.04 LTS GRUB2 Graphical Theme
+
+title-text: ""
+desktop-image: "background.png"
+desktop-color: "#09161d"
+terminal-font: "Fixed Regular 13"
+terminal-left: "0"
+terminal-top: "0"
+terminal-width: "100%"
+terminal-height: "100%"
+terminal-border: "0"
+
+# Header title
++ label {
+    left = 20%
+    top = 15%
+    width = 60%
+    height = 48
+    align = "center"
+    text = "GazaOS 26.04 LTS"
+    color = "#f8fafc"
+    font = "DejaVu Sans Bold 28"
+}
+
++ label {
+    left = 20%
+    top = 22%
+    width = 60%
+    height = 28
+    align = "center"
+    text = "Select an operating system or boot option"
+    color = "#94a3b8"
+    font = "DejaVu Sans Regular 14"
+}
+
+# Boot menu list
++ boot_menu {
+    left = 24%
+    top = 32%
+    width = 52%
+    height = 44%
+    item_font = "DejaVu Sans Regular 16"
+    item_color = "#cbd5e1"
+    selected_item_font = "DejaVu Sans Bold 16"
+    selected_item_color = "#ffffff"
+    selected_item_pixmap_style = "select_*.png"
+    item_height = 40
+    item_padding = 12
+    item_spacing = 8
+    icon_width = 0
+    icon_height = 0
+    scrollbar = false
+}
+
+# Auto-boot countdown progress bar
++ progress_bar {
+    id = "__timeout__"
+    left = 30%
+    top = 82%
+    width = 40%
+    height = 18
+    text = "@TIMEOUT_NOTIFICATION_SHORT@"
+    text_color = "#a7f3d0"
+    font = "DejaVu Sans Regular 12"
+    fg_color = "#10b981"
+    bg_color = "#0f2933"
+    border_color = "#1e4b59"
+}
+
+# Footer key hints
++ label {
+    left = 15%
+    top = 90%
+    width = 70%
+    height = 24
+    align = "center"
+    text = "Use ↑ / ↓ to select  •  Enter to boot  •  'e' to edit  •  'c' for GRUB shell"
+    color = "#64748b"
+    font = "DejaVu Sans Regular 12"
+}

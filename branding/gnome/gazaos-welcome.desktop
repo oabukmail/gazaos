@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Welcome to GazaOS
+Comment=Get started with GazaOS, customize your desktop, and install apps
+Exec=/usr/local/bin/gazaos-welcome
+Icon=gazaos-logo
+Terminal=false
+Categories=System;Utility;
+StartupNotify=true
+X-GNOME-Autostart-enabled=true

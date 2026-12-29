@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="GazaOS Logo">
+  <defs>
+    <linearGradient id="gazaBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f3d2e"/>
+      <stop offset="55%" stop-color="#145a43"/>
+      <stop offset="100%" stop-color="#0b2530"/>
+    </linearGradient>
+    <linearGradient id="sunGlow" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#f6d365"/>
+      <stop offset="100%" stop-color="#e59a3c"/>
+    </linearGradient>
+    <linearGradient id="leafGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#5eead4"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+  </defs>
+  <!-- Rounded squircle emblem -->
+  <rect x="12" y="12" width="232" height="232" rx="56" fill="url(#gazaBg)"/>
+  <rect x="16" y="16" width="224" height="224" rx="52" fill="none" stroke="#ffffff" stroke-opacity="0.14" stroke-width="2"/>
+  <!-- Rising sun -->
+  <circle cx="128" cy="116" r="34" fill="url(#sunGlow)"/>
+  <!-- Horizon wave -->
+  <path d="M 36 146 Q 82 126, 128 146 T 220 146 L 220 184 Q 220 218, 186 218 L 70 218 Q 36 218, 36 184 Z" fill="#091f28" fill-opacity="0.72"/>
+  <path d="M 36 156 Q 84 138, 128 156 T 220 156" fill="none" stroke="#38bdf8" stroke-width="4" stroke-linecap="round" stroke-opacity="0.75"/>
+  <!-- Stylized geometric olive branch arc / G monogram -->
+  <path d="M 176 92 A 56 56 0 1 0 180 152 L 138 152" fill="none" stroke="#f8fafc" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Olive leaves on the arc -->
+  <ellipse cx="164" cy="70" rx="14" ry="7" transform="rotate(-32 164 70)" fill="url(#leafGrad)"/>
+  <ellipse cx="186" cy="86" rx="12" ry="6" transform="rotate(14 186 86)" fill="url(#leafGrad)"/>
+  <ellipse cx="144" cy="56" rx="11" ry="5.5" transform="rotate(-55 144 56)" fill="#a7f3d0"/>
+</svg>

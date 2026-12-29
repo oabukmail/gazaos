@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 160" width="640" height="160" role="img" aria-label="GazaOS Wordmark">
+  <defs>
+    <linearGradient id="sunGlowW" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#f6d365"/>
+      <stop offset="100%" stop-color="#e59a3c"/>
+    </linearGradient>
+    <linearGradient id="leafGradW" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#5eead4"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+  </defs>
+  <!-- Emblem -->
+  <g transform="translate(20, 16) scale(0.5)">
+    <rect x="12" y="12" width="232" height="232" rx="56" fill="#0f3d2e" stroke="#ffffff" stroke-opacity="0.2" stroke-width="4"/>
+    <circle cx="128" cy="116" r="34" fill="url(#sunGlowW)"/>
+    <path d="M 176 92 A 56 56 0 1 0 180 152 L 138 152" fill="none" stroke="#f8fafc" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+    <ellipse cx="164" cy="70" rx="14" ry="7" transform="rotate(-32 164 70)" fill="url(#leafGradW)"/>
+    <ellipse cx="186" cy="86" rx="12" ry="6" transform="rotate(14 186 86)" fill="url(#leafGradW)"/>
+  </g>
+  <!-- Wordmark -->
+  <text x="172" y="102" font-family="Ubuntu, Cantarell, Inter, sans-serif" font-size="72" font-weight="700" letter-spacing="-1.5" fill="#f8fafc">Gaza<tspan fill="#34d399">OS</tspan></text>
+  <text x="175" y="132" font-family="Ubuntu, Cantarell, Inter, sans-serif" font-size="18" font-weight="500" letter-spacing="3.5" fill="#cbd5e1">UBUNTU 26.04 LTS EDITION</text>
+</svg>

@@ -1,0 +1,8 @@
+work/
+dist/
+*.iso
+*.sha256
+*.qcow2
+__pycache__/
+*.pyc
+.DS_Store

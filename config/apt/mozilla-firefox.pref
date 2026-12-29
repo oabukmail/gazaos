@@ -1,0 +1,4 @@
+# Prefer native .deb Firefox from Mozilla's official APT repository over Ubuntu's Snap stub.
+Package: firefox*
+Pin: origin packages.mozilla.org
+Pin-Priority: 1000

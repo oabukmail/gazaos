@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""GazaOS Welcome — GTK4 / Libadwaita first-boot welcome and quick-setup application."""
+
+import os
+import platform
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+try:
+    import gi
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Adw", "1")
+    from gi.repository import Adw, Gio, Gtk
+except Exception as exc:
+    print(f"GazaOS Welcome requires GTK4 and Libadwaita (python3-gi, gir1.2-adw-1): {exc}", file=sys.stderr)
+    sys.exit(1)
+
+MARKER_FILE = Path.home() / ".config" / "gazaos" / "welcome-autostart-disabled"
+
+
+def is_live_session() -> bool:
+    return Path("/cdrom/casper/filesystem.squashfs").exists() or Path("/usr/bin/calamares").exists()
+
+
+def read_os_pretty_name() -> str:
+    os_release = Path("/etc/os-release")
+    if os_release.exists():
+        for line in os_release.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if line.startswith("PRETTY_NAME="):
+                return line.split("=", 1)[1].strip().strip('"')
+    return "GazaOS 26.04 LTS (Olive)"
+
+
+def run_detached(cmd: list[str]) -> None:
+    subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+class GazaOSWelcomeWindow(Adw.ApplicationWindow):
+    def __init__(self, app: Adw.Application) -> None:
+        super().__init__(application=app, title="Welcome to GazaOS")
+        self.set_default_size(680, 560)
+        self.set_resizable(True)
+
+        toolbar_view = Adw.ToolbarView()
+        header = Adw.HeaderBar()
+        toolbar_view.add_top_bar(header)
+
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        clamp = Adw.Clamp(maximum_size=600, margin_top=24, margin_bottom=24, margin_start=20, margin_end=20)
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=20)
+
+        # Hero header
+        hero = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, halign=Gtk.Align.CENTER)
+        icon = Gtk.Image.new_from_icon_name("gazaos-logo")
+        icon.set_pixel_size(84)
+        hero.append(icon)
+
+        title = Gtk.Label(label=f"Welcome to {read_os_pretty_name()}")
+        title.add_css_class("title-1")
+        hero.append(title)
+
+        subtitle = Gtk.Label(
+            label="Modern GNOME 50 desktop on Ubuntu 26.04 LTS — Flatpak ready, zero Snap clutter."
+        )
+        subtitle.add_css_class("dim-label")
+        subtitle.set_wrap(True)
+        subtitle.set_justify(Gtk.Justification.CENTER)
+        hero.append(subtitle)
+        content.append(hero)
+
+        # Live installer banner (only when Calamares / Live media is present)
+        if is_live_session() and shutil.which("calamares"):
+            install_group = Adw.PreferencesGroup(title="Live Session")
+            install_row = Adw.ActionRow(
+                title="Install GazaOS to Disk",
+                subtitle="Launch the Calamares installer to permanently install GazaOS alongside or replacing your current OS.",
+            )
+            install_btn = Gtk.Button(label="Install Now", valign=Gtk.Align.CENTER)
+            install_btn.add_css_class("suggested-action")
+            install_btn.add_css_class("pill")
+            install_btn.connect("clicked", lambda *_: run_detached(["/usr/local/bin/gazaos-install"]))
+            install_row.add_suffix(install_btn)
+            install_group.add(install_row)
+            content.append(install_group)
+
+        # Appearance group
+        appearance_group = Adw.PreferencesGroup(
+            title="Appearance",
+            description="Switch seamlessly between the sunlit Mediterranean day theme and midnight dark theme.",
+        )
+        theme_row = Adw.ActionRow(title="Desktop Theme", subtitle="Applies both GTK theme and adaptive wallpaper")
+        theme_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, valign=Gtk.Align.CENTER)
+        light_btn = Gtk.Button(label="Day (Light)")
+        dark_btn = Gtk.Button(label="Night (Dark)")
+        light_btn.connect("clicked", lambda *_: self._set_theme(dark=False))
+        dark_btn.connect("clicked", lambda *_: self._set_theme(dark=True))
+        theme_box.append(light_btn)
+        theme_box.append(dark_btn)
+        theme_row.add_suffix(theme_box)
+        appearance_group.add(theme_row)
+        content.append(appearance_group)
+
+        # Quick actions
+        actions_group = Adw.PreferencesGroup(title="Explore & Get Started")
+
+        sw_row = Adw.ActionRow(
+            title="Software Center (Flathub Enabled)",
+            subtitle="Browse and install thousands of verified desktop apps via Flatpak & APT.",
+        )
+        sw_btn = Gtk.Button(label="Open Software", valign=Gtk.Align.CENTER)
+        sw_btn.connect("clicked", lambda *_: run_detached(["gnome-software"]))
+        sw_row.add_suffix(sw_btn)
+        actions_group.add(sw_row)
+
+        settings_row = Adw.ActionRow(
+            title="System Settings",
+            subtitle="Configure displays, Wi-Fi, keyboard layouts, Bluetooth, and privacy.",
+        )
+        settings_btn = Gtk.Button(label="Open Settings", valign=Gtk.Align.CENTER)
+        settings_btn.connect("clicked", lambda *_: run_detached(["gnome-control-center"]))
+        settings_row.add_suffix(settings_btn)
+        actions_group.add(settings_row)
+
+        tweaks_row = Adw.ActionRow(
+            title="GNOME Tweaks & Extensions",
+            subtitle="Customize fonts, dock placement, window buttons, and shell extensions.",
+        )
+        tweaks_btn = Gtk.Button(label="Open Tweaks", valign=Gtk.Align.CENTER)
+        tweaks_btn.connect("clicked", lambda *_: run_detached(["gnome-tweaks"]))
+        tweaks_row.add_suffix(tweaks_btn)
+        actions_group.add(tweaks_row)
+        content.append(actions_group)
+
+        # System summary
+        sys_group = Adw.PreferencesGroup(title="System Info")
+        kernel_row = Adw.ActionRow(
+            title="Kernel & Architecture",
+            subtitle=f"Linux {platform.release()} ({platform.machine()})",
+        )
+        sys_group.add(kernel_row)
+
+        autostart_row = Adw.SwitchRow(
+            title="Show Welcome at Startup",
+            subtitle="Turn off to hide this window on future logins",
+            active=not MARKER_FILE.exists(),
+        )
+        autostart_row.connect("notify::active", self._on_autostart_toggled)
+        sys_group.add(autostart_row)
+        content.append(sys_group)
+
+        clamp.set_child(content)
+        scroll.set_child(clamp)
+        toolbar_view.set_content(scroll)
+        self.set_content(toolbar_view)
+
+    def _set_theme(self, dark: bool) -> None:
+        scheme = "prefer-dark" if dark else "default"
+        gtk_theme = "Yaru-sage-dark" if dark else "Yaru-sage"
+        subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", "color-scheme", scheme], check=False)
+        subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", "gtk-theme", gtk_theme], check=False)
+        subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", "icon-theme", gtk_theme], check=False)
+
+    def _on_autostart_toggled(self, switch_row: Adw.SwitchRow, _pspec) -> None:
+        MARKER_FILE.parent.mkdir(parents=True, exist_ok=True)
+        if switch_row.get_active():
+            MARKER_FILE.unlink(missing_ok=True)
+        else:
+            MARKER_FILE.write_text("disabled\n", encoding="utf-8")
+
+
+class GazaOSWelcomeApp(Adw.Application):
+    def __init__(self) -> None:
+        super().__init__(application_id="org.gazaos.Welcome", flags=Gio.ApplicationFlags.FLAGS_NONE)
+
+    def do_activate(self) -> None:
+        # Respect autostart opt-out only when invoked with --autostart
+        if "--autostart" in sys.argv and MARKER_FILE.exists():
+            self.quit()
+            return
+        win = self.props.active_window
+        if not win:
+            win = GazaOSWelcomeWindow(self)
+        win.present()
+
+
+def main() -> int:
+    app = GazaOSWelcomeApp()
+    return app.run(None)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

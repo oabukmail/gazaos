@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=GazaOS
+Description=GazaOS 26.04 LTS Mediterranean Olive & Midnight Boot Splash
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/gazaos
+ScriptFile=/usr/share/plymouth/themes/gazaos/gazaos.script

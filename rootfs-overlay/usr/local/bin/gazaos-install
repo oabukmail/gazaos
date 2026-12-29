@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# GazaOS Live Installer Wrapper (GNOME 50 / Wayland-compatible)
+# Safely grants root temporary XWayland access so Calamares opens cleanly under Wayland.
+
+cleanup() {
+    if command -v xhost >/dev/null 2>&1 && [[ -n "${DISPLAY:-}" ]]; then
+        xhost -si:localuser:root >/dev/null 2>&1 || true
+    fi
+}
+trap cleanup EXIT INT TERM
+
+if command -v xhost >/dev/null 2>&1 && [[ -n "${DISPLAY:-}" ]]; then
+    xhost +si:localuser:root >/dev/null 2>&1 || true
+fi
+
+exec pkexec env \
+    DISPLAY="${DISPLAY:-:0}" \
+    XAUTHORITY="${XAUTHORITY:-}" \
+    QT_QPA_PLATFORM=xcb \
+    calamares "$@"

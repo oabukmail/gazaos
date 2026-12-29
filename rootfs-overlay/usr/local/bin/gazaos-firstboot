@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# GazaOS first-boot helper (idempotent)
+# Ensures Flathub is registered and launches the Welcome app once per user unless disabled.
+
+FLAG_DIR="${HOME}/.config/gazaos"
+FIRSTBOOT_DONE="${FLAG_DIR}/firstboot.done"
+mkdir -p "${FLAG_DIR}"
+
+if command -v flatpak >/dev/null 2>&1; then
+    flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo >/dev/null 2>&1 || true
+fi
+
+if [[ ! -f "${FIRSTBOOT_DONE}" ]]; then
+    touch "${FIRSTBOOT_DONE}"
+fi
+
+exec /usr/local/bin/gazaos-welcome --autostart
