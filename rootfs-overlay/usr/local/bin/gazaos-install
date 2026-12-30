@@ -15,8 +15,11 @@ if command -v xhost >/dev/null 2>&1 && [[ -n "${DISPLAY:-}" ]]; then
     xhost +si:localuser:root >/dev/null 2>&1 || true
 fi
 
-exec pkexec env \
+status=0
+pkexec env \
     DISPLAY="${DISPLAY:-:0}" \
     XAUTHORITY="${XAUTHORITY:-}" \
     QT_QPA_PLATFORM=xcb \
-    calamares "$@"
+    sh -c 'calamares "$@"; rc=$?; if [ -f /root/.cache/calamares/session.log ]; then cp /root/.cache/calamares/session.log /tmp/gazaos-calamares.log && chmod 644 /tmp/gazaos-calamares.log; fi; exit $rc' \
+    _ "$@" || status=$?
+exit "${status}"

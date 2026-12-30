@@ -74,10 +74,47 @@ if slideshow and not (branding_dir / slideshow).exists():
     errors.append(f"Missing Calamares slideshow: {branding_dir / slideshow}")
 
 settings = yaml.safe_load((root / "calamares/settings.conf").read_text(encoding="utf-8"))
+instance_map = {}
 for inst in settings.get("instances", []):
     cfg = inst.get("config")
+    if inst.get("module") and inst.get("id") and cfg:
+        instance_map[f"{inst['module']}@{inst['id']}"] = cfg
     if cfg and not (root / "calamares/modules" / cfg).exists():
         errors.append(f"Missing Calamares instance config: {cfg}")
+
+noconfig_modules = {"summary", "localecfg", "networkcfg", "hwclock", "initramfscfg"}
+for phase in settings.get("sequence", []):
+    for _, mod_list in phase.items():
+        for mod in mod_list:
+            if mod in instance_map:
+                cfg_file = instance_map[mod]
+            elif mod in noconfig_modules:
+                continue
+            else:
+                cfg_file = f"{mod}.conf"
+            if not (root / "calamares/modules" / cfg_file).exists():
+                errors.append(f"Missing Calamares module config for '{mod}': calamares/modules/{cfg_file}")
+
+mount_cfg = yaml.safe_load((root / "calamares/modules/mount.conf").read_text(encoding="utf-8"))
+extra_mps = {m.get("mountPoint") for m in mount_cfg.get("extraMounts", [])}
+for req_mp in ("/proc", "/sys", "/dev", "/run", "/sys/firmware/efi/efivars"):
+    if req_mp not in extra_mps:
+        errors.append(f"mount.conf missing required extraMount: {req_mp}")
+
+fstab_cfg = yaml.safe_load((root / "calamares/modules/fstab.conf").read_text(encoding="utf-8"))
+if "tmpOptions" not in fstab_cfg:
+    errors.append("fstab.conf missing Calamares 3.3 required key 'tmpOptions'")
+
+grub_cfg = yaml.safe_load((root / "calamares/modules/grubcfg.conf").read_text(encoding="utf-8"))
+if "keepDistributor" in grub_cfg:
+    errors.append("grubcfg.conf uses invalid camelCase 'keepDistributor'; use 'keep_distributor'")
+if "GRUB_DEFAULT" not in grub_cfg.get("defaults", {}):
+    errors.append("grubcfg.conf missing required 'defaults.GRUB_DEFAULT'")
+
+pkgs_cfg = yaml.safe_load((root / "calamares/modules/packages.conf").read_text(encoding="utf-8"))
+for op in pkgs_cfg.get("operations", []):
+    if "remove" in op:
+        errors.append("packages.conf should use 'try_remove' instead of hard 'remove'")
 
 if errors:
     for e in errors:
