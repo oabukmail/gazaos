@@ -67,6 +67,13 @@ pub struct GazaAIConfig {
     pub min_habit_occurrences: usize,
     pub quiet_hours_start: u32,
     pub quiet_hours_end: u32,
+
+    // GazaOS Exclusive OS-Native Superpowers
+    pub privacy_shield_active: bool,
+    pub privacy_previous_provider: String,
+    pub recall_enabled: bool,
+    pub live_subtitles_target_lang: String,
+    pub active_smart_mode: String,
 }
 
 impl Default for GazaAIConfig {
@@ -126,6 +133,12 @@ impl Default for GazaAIConfig {
             min_habit_occurrences: 3,
             quiet_hours_start: 23,
             quiet_hours_end: 7,
+
+            privacy_shield_active: false,
+            privacy_previous_provider: "auto".into(),
+            recall_enabled: true,
+            live_subtitles_target_lang: "ar".into(),
+            active_smart_mode: "normal".into(),
         }
     }
 }
@@ -325,6 +338,27 @@ impl GazaAIConfig {
         if let Some(n) = val.get("quiet_hours_end").and_then(Value::as_i64) {
             cfg.quiet_hours_end = (n.rem_euclid(24)) as u32;
         }
+        if let Some(b) = val.get("privacy_shield_active").and_then(Value::as_bool) {
+            cfg.privacy_shield_active = b;
+        }
+        if let Some(s) = val.get("privacy_previous_provider").and_then(Value::as_str) {
+            if !s.trim().is_empty() {
+                cfg.privacy_previous_provider = s.trim().to_string();
+            }
+        }
+        if let Some(b) = val.get("recall_enabled").and_then(Value::as_bool) {
+            cfg.recall_enabled = b;
+        }
+        if let Some(s) = val.get("live_subtitles_target_lang").and_then(Value::as_str) {
+            if !s.trim().is_empty() {
+                cfg.live_subtitles_target_lang = s.trim().to_lowercase();
+            }
+        }
+        if let Some(s) = val.get("active_smart_mode").and_then(Value::as_str) {
+            if !s.trim().is_empty() {
+                cfg.active_smart_mode = s.trim().to_lowercase();
+            }
+        }
         cfg
     }
 
@@ -409,6 +443,20 @@ impl GazaAIConfig {
             ),
             ("quiet_hours_start", Value::Number(self.quiet_hours_start as f64)),
             ("quiet_hours_end", Value::Number(self.quiet_hours_end as f64)),
+            ("privacy_shield_active", Value::Bool(self.privacy_shield_active)),
+            (
+                "privacy_previous_provider",
+                Value::String(self.privacy_previous_provider.clone()),
+            ),
+            ("recall_enabled", Value::Bool(self.recall_enabled)),
+            (
+                "live_subtitles_target_lang",
+                Value::String(self.live_subtitles_target_lang.clone()),
+            ),
+            (
+                "active_smart_mode",
+                Value::String(self.active_smart_mode.clone()),
+            ),
         ])
     }
 

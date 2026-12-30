@@ -219,6 +219,111 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        "mode" => {
+            let mode = args.get(1).map(String::as_str).unwrap_or("normal");
+            let msg = gaza_ai::features::activate_smart_mode(mode, &mut cfg, None, Some(&mem), false);
+            println!("{msg}");
+            ExitCode::SUCCESS
+        }
+        "doctor" => {
+            let heal = args.iter().any(|a| a == "--heal" || a == "heal" || a == "fix");
+            if heal {
+                println!("{}", gaza_ai::features::auto_heal_system(false));
+            } else {
+                println!("{}", gaza_ai::features::run_os_doctor().summary_text);
+            }
+            ExitCode::SUCCESS
+        }
+        "privacy" => {
+            let arg = args.get(1).map(|s| s.to_lowercase()).unwrap_or_else(|| "toggle".into());
+            let enable = match arg.as_str() {
+                "on" | "1" | "true" | "enable" => true,
+                "off" | "0" | "false" | "disable" => false,
+                _ => !cfg.privacy_shield_active,
+            };
+            let msg = gaza_ai::features::set_privacy_shield(enable, &mut cfg, None, false);
+            println!("{msg}");
+            ExitCode::SUCCESS
+        }
+        "subtitles" => {
+            let sub = args.get(1).map(String::as_str).unwrap_or("toggle");
+            let lang = args.get(2).map(String::as_str);
+            if sub == "stop" || sub == "off" {
+                println!("{}", gaza_ai::features::stop_live_subtitles());
+            } else {
+                println!("{}", gaza_ai::features::start_live_subtitles(lang));
+                // Keep foreground process alive while running subtitles from CLI / Top Bar
+                while gaza_ai::features::is_live_subtitles_running() {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        "translate-screen" => {
+            let lang = args.get(1).map(String::as_str);
+            println!("{}", gaza_ai::features::translate_screen_now(&cfg, lang));
+            ExitCode::SUCCESS
+        }
+        "skill" => {
+            let sub = args.get(1).map(String::as_str).unwrap_or("list");
+            let name = if args.len() > 2 { args[2..].join(" ") } else { String::new() };
+            match sub {
+                "list" => {
+                    println!("{}", gaza_ai::features::list_skills_summary(&mem));
+                    ExitCode::SUCCESS
+                }
+                "run" => {
+                    let (ok, msg) = gaza_ai::features::run_learned_skill(&name, &cfg, &mem, false, |s| {
+                        eprintln!("[Gaza Skill] {s}");
+                    });
+                    println!("{msg}");
+                    if ok { ExitCode::SUCCESS } else { ExitCode::from(1) }
+                }
+                "delete" => {
+                    mem.delete_skill(&name);
+                    println!("Deleted skill '{name}'.");
+                    ExitCode::SUCCESS
+                }
+                _ => {
+                    eprintln!("Usage: gaza-ai-ctl skill <list|run <name>|delete <name>>");
+                    ExitCode::from(1)
+                }
+            }
+        }
+        "search" => {
+            let q = args[1..].join(" ");
+            let hits = gaza_ai::features::search_files_semantic(&q, None, &mem);
+            if hits.is_empty() {
+                println!("No matching files found for '{q}'.");
+            } else {
+                for f in hits {
+                    println!("[{}] {} — {}", f.category, f.filename, f.path);
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        "organize-downloads" => {
+            println!("{}", gaza_ai::features::organize_downloads(None, false));
+            ExitCode::SUCCESS
+        }
+        "clipboard" => {
+            let override_txt = if args.len() > 1 { Some(args[1..].join(" ")) } else { None };
+            println!(
+                "{}",
+                gaza_ai::features::analyze_clipboard(&cfg, &mem, override_txt.as_deref())
+            );
+            ExitCode::SUCCESS
+        }
+        "recall" => {
+            let q = args[1..].join(" ");
+            if q == "clear" || q == "--clear" {
+                mem.clear_recall();
+                println!("Cleared all Private Local Recall snapshots.");
+            } else {
+                println!("{}", gaza_ai::features::query_recall(&q, &mem));
+            }
+            ExitCode::SUCCESS
+        }
         "status" => {
             let out = json::obj(vec![
                 ("runtime", Value::String("rust-native-gtk4".into())),
@@ -237,11 +342,13 @@ fn main() -> ExitCode {
                     Value::Bool(!cfg.effective_claude_key().is_empty()),
                 ),
                 ("gemini_model", Value::String(cfg.gemini_model.clone())),
+                ("gemini_tts_model", Value::String(cfg.gemini_tts_model.clone())),
                 (
                     "gemini_configured",
                     Value::Bool(!cfg.effective_gemini_key().is_empty()),
                 ),
                 ("openai_model", Value::String(cfg.openai_model.clone())),
+                ("openai_stt_model", Value::String(cfg.openai_stt_model.clone())),
                 (
                     "openai_configured",
                     Value::Bool(!cfg.effective_openai_key().is_empty()),
@@ -250,6 +357,10 @@ fn main() -> ExitCode {
                 ("voice_enabled", Value::Bool(cfg.voice_enabled)),
                 ("learning_enabled", Value::Bool(cfg.learning_enabled)),
                 ("suggestions_enabled", Value::Bool(cfg.suggestions_enabled)),
+                ("privacy_shield_active", Value::Bool(cfg.privacy_shield_active)),
+                ("recall_enabled", Value::Bool(cfg.recall_enabled)),
+                ("active_smart_mode", Value::String(cfg.active_smart_mode.clone())),
+                ("live_subtitles_target_lang", Value::String(cfg.live_subtitles_target_lang.clone())),
             ]);
             println!("{}", out.to_json_pretty());
             ExitCode::SUCCESS

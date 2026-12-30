@@ -51,6 +51,44 @@ pub struct SuggestionFeedback {
 }
 
 #[derive(Debug, Clone)]
+pub struct LearnedSkill {
+    pub name: String,
+    pub description: String,
+    pub goal_prompt: String,
+    pub steps_json: String,
+    pub run_count: i64,
+    pub updated_at: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct RecallSnapshot {
+    pub id: i64,
+    pub ts: f64,
+    pub app_class: String,
+    pub window_title: String,
+    pub summary: String,
+    pub extra_text: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct IndexedFile {
+    pub path: String,
+    pub filename: String,
+    pub category: String,
+    pub mtime: i64,
+    pub preview_text: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClipboardEntry {
+    pub id: i64,
+    pub ts: f64,
+    pub kind: String,
+    pub preview: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct MemoryStore {
     pub db_path: PathBuf,
 }
@@ -176,8 +214,49 @@ impl MemoryStore {
                 value TEXT NOT NULL,
                 updated_at REAL NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS learned_skills (
+                name TEXT PRIMARY KEY,
+                description TEXT NOT NULL DEFAULT '',
+                goal_prompt TEXT NOT NULL,
+                steps_json TEXT NOT NULL DEFAULT '[]',
+                run_count INTEGER NOT NULL DEFAULT 0,
+                updated_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS recall_snapshots (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts REAL NOT NULL,
+                app_class TEXT NOT NULL DEFAULT '',
+                window_title TEXT NOT NULL DEFAULT '',
+                summary TEXT NOT NULL DEFAULT '',
+                extra_text TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_recall_ts ON recall_snapshots(ts);
+
+            CREATE TABLE IF NOT EXISTS file_index (
+                path TEXT PRIMARY KEY,
+                filename TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'other',
+                mtime INTEGER NOT NULL DEFAULT 0,
+                preview_text TEXT NOT NULL DEFAULT '',
+                indexed_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS clipboard_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts REAL NOT NULL,
+                kind TEXT NOT NULL DEFAULT 'text',
+                preview TEXT NOT NULL DEFAULT '',
+                content TEXT NOT NULL DEFAULT ''
+            );
         "#;
         let _ = self.exec_sql(schema);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&self.db_path, fs::Permissions::from_mode(0o600));
+        }
     }
 
     pub fn record_event_at(
@@ -477,13 +556,279 @@ impl MemoryStore {
             .and_then(|r| r.get("value").and_then(Value::as_str).map(String::from))
     }
 
+    // ---- Teach-by-Demonstration Learned Skills ----
+
+    pub fn save_skill(&self, name: &str, description: &str, goal_prompt: &str, steps_json: &str) {
+        let ts = now_unix_sec();
+        let key = name.trim().to_lowercase();
+        let sql = format!(
+            "INSERT INTO learned_skills (name, description, goal_prompt, steps_json, run_count, updated_at) \
+             VALUES ({}, {}, {}, {}, 0, {ts}) \
+             ON CONFLICT(name) DO UPDATE SET description=excluded.description, goal_prompt=excluded.goal_prompt, \
+             steps_json=excluded.steps_json, updated_at=excluded.updated_at;",
+            sql_quote(&key),
+            sql_quote(description.trim()),
+            sql_quote(goal_prompt.trim()),
+            sql_quote(steps_json),
+        );
+        let _ = self.exec_sql(&sql);
+    }
+
+    pub fn get_skill(&self, name: &str) -> Option<LearnedSkill> {
+        let q = name.trim().to_lowercase();
+        let sql = format!(
+            "SELECT name, description, goal_prompt, steps_json, run_count, updated_at FROM learned_skills WHERE name = {} LIMIT 1;",
+            sql_quote(&q)
+        );
+        self.query_json(&sql).into_iter().next().and_then(|r| {
+            Some(LearnedSkill {
+                name: r.get("name")?.as_str()?.to_string(),
+                description: r.get("description").and_then(Value::as_str).unwrap_or("").into(),
+                goal_prompt: r.get("goal_prompt")?.as_str()?.to_string(),
+                steps_json: r.get("steps_json").and_then(Value::as_str).unwrap_or("[]").into(),
+                run_count: r.get("run_count").and_then(Value::as_i64).unwrap_or(0),
+                updated_at: r.get("updated_at").and_then(Value::as_f64).unwrap_or(0.0),
+            })
+        })
+    }
+
+    pub fn list_skills(&self, limit: usize) -> Vec<LearnedSkill> {
+        let sql = format!(
+            "SELECT name, description, goal_prompt, steps_json, run_count, updated_at FROM learned_skills ORDER BY updated_at DESC LIMIT {limit};"
+        );
+        self.query_json(&sql)
+            .into_iter()
+            .filter_map(|r| {
+                Some(LearnedSkill {
+                    name: r.get("name")?.as_str()?.to_string(),
+                    description: r.get("description").and_then(Value::as_str).unwrap_or("").into(),
+                    goal_prompt: r.get("goal_prompt")?.as_str()?.to_string(),
+                    steps_json: r.get("steps_json").and_then(Value::as_str).unwrap_or("[]").into(),
+                    run_count: r.get("run_count").and_then(Value::as_i64).unwrap_or(0),
+                    updated_at: r.get("updated_at").and_then(Value::as_f64).unwrap_or(0.0),
+                })
+            })
+            .collect()
+    }
+
+    pub fn increment_skill_run(&self, name: &str) {
+        let ts = now_unix_sec();
+        let sql = format!(
+            "UPDATE learned_skills SET run_count = run_count + 1, updated_at = {ts} WHERE name = {};",
+            sql_quote(&name.trim().to_lowercase())
+        );
+        let _ = self.exec_sql(&sql);
+    }
+
+    pub fn delete_skill(&self, name: &str) {
+        let sql = format!(
+            "DELETE FROM learned_skills WHERE name = {};",
+            sql_quote(&name.trim().to_lowercase())
+        );
+        let _ = self.exec_sql(&sql);
+    }
+
+    // ---- 100% Private On-Device Local Recall ----
+
+    pub fn record_recall(&self, app_class: &str, window_title: &str, summary: &str, extra_text: &str) {
+        let ts = now_unix_sec();
+        // Deduplicate against the immediately preceding snapshot so idle screens don't bloat SQLite
+        if let Some(last) = self.recent_recall(1).into_iter().next() {
+            if last.app_class == app_class.trim()
+                && last.window_title == window_title.trim()
+                && (ts - last.ts) < 300.0
+            {
+                return;
+            }
+        }
+        let sql = format!(
+            "INSERT INTO recall_snapshots (ts, app_class, window_title, summary, extra_text) VALUES ({ts}, {}, {}, {}, {});\
+             DELETE FROM recall_snapshots WHERE id NOT IN (SELECT id FROM recall_snapshots ORDER BY id DESC LIMIT 1500);",
+            sql_quote(app_class.trim()),
+            sql_quote(window_title.trim()),
+            sql_quote(summary.trim()),
+            sql_quote(extra_text.trim()),
+        );
+        let _ = self.exec_sql(&sql);
+    }
+
+    pub fn recent_recall(&self, limit: usize) -> Vec<RecallSnapshot> {
+        let sql = format!(
+            "SELECT id, ts, app_class, window_title, summary, extra_text FROM recall_snapshots ORDER BY ts DESC LIMIT {limit};"
+        );
+        self.query_json(&sql)
+            .into_iter()
+            .filter_map(|r| {
+                Some(RecallSnapshot {
+                    id: r.get("id").and_then(Value::as_i64).unwrap_or(0),
+                    ts: r.get("ts").and_then(Value::as_f64).unwrap_or(0.0),
+                    app_class: r.get("app_class").and_then(Value::as_str).unwrap_or("").into(),
+                    window_title: r.get("window_title").and_then(Value::as_str).unwrap_or("").into(),
+                    summary: r.get("summary").and_then(Value::as_str).unwrap_or("").into(),
+                    extra_text: r.get("extra_text").and_then(Value::as_str).unwrap_or("").into(),
+                })
+            })
+            .collect()
+    }
+
+    pub fn search_recall(&self, query: &str, limit: usize) -> Vec<RecallSnapshot> {
+        let tokens: Vec<String> = query
+            .to_lowercase()
+            .split_whitespace()
+            .filter(|w| w.chars().count() >= 2)
+            .map(String::from)
+            .collect();
+        let all = self.recent_recall(400);
+        if tokens.is_empty() {
+            return all.into_iter().take(limit).collect();
+        }
+        let mut scored: Vec<(usize, RecallSnapshot)> = all
+            .into_iter()
+            .filter_map(|snap| {
+                let hay = format!(
+                    "{} {} {} {}",
+                    snap.app_class, snap.window_title, snap.summary, snap.extra_text
+                )
+                .to_lowercase();
+                let hits = tokens.iter().filter(|t| hay.contains(t.as_str())).count();
+                if hits > 0 {
+                    Some((hits, snap))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        scored.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| b.1.ts.partial_cmp(&a.1.ts).unwrap_or(std::cmp::Ordering::Equal))
+        });
+        scored.into_iter().take(limit).map(|(_, s)| s).collect()
+    }
+
+    pub fn clear_recall(&self) {
+        let _ = self.exec_sql("DELETE FROM recall_snapshots;");
+    }
+
+    // ---- Semantic Local File Index ----
+
+    pub fn upsert_indexed_file(
+        &self,
+        path: &str,
+        filename: &str,
+        category: &str,
+        mtime: i64,
+        preview_text: &str,
+    ) {
+        let ts = now_unix_sec();
+        let truncated: String = preview_text.chars().take(4000).collect();
+        let sql = format!(
+            "INSERT INTO file_index (path, filename, category, mtime, preview_text, indexed_at) \
+             VALUES ({}, {}, {}, {mtime}, {}, {ts}) \
+             ON CONFLICT(path) DO UPDATE SET filename=excluded.filename, category=excluded.category, \
+             mtime=excluded.mtime, preview_text=excluded.preview_text, indexed_at=excluded.indexed_at;",
+            sql_quote(path),
+            sql_quote(filename),
+            sql_quote(category),
+            sql_quote(&truncated),
+        );
+        let _ = self.exec_sql(&sql);
+    }
+
+    pub fn search_indexed_files(&self, query: &str, limit: usize) -> Vec<IndexedFile> {
+        let tokens: Vec<String> = query
+            .to_lowercase()
+            .split_whitespace()
+            .filter(|w| w.chars().count() >= 2)
+            .map(String::from)
+            .collect();
+        let sql = "SELECT path, filename, category, mtime, preview_text FROM file_index ORDER BY mtime DESC LIMIT 1000;";
+        let rows = self.query_json(sql);
+        let mut scored: Vec<(usize, IndexedFile)> = rows
+            .into_iter()
+            .filter_map(|r| {
+                let item = IndexedFile {
+                    path: r.get("path")?.as_str()?.to_string(),
+                    filename: r.get("filename")?.as_str()?.to_string(),
+                    category: r.get("category").and_then(Value::as_str).unwrap_or("other").into(),
+                    mtime: r.get("mtime").and_then(Value::as_i64).unwrap_or(0),
+                    preview_text: r.get("preview_text").and_then(Value::as_str).unwrap_or("").into(),
+                };
+                if tokens.is_empty() {
+                    return Some((1, item));
+                }
+                let name_low = item.filename.to_lowercase();
+                let cat_low = item.category.to_lowercase();
+                let body_low = item.preview_text.to_lowercase();
+                let mut score = 0usize;
+                for tok in &tokens {
+                    if name_low.contains(tok.as_str()) {
+                        score += 5;
+                    }
+                    if cat_low.contains(tok.as_str()) {
+                        score += 2;
+                    }
+                    if body_low.contains(tok.as_str()) {
+                        score += 3;
+                    }
+                }
+                if score > 0 {
+                    Some((score, item))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.mtime.cmp(&a.1.mtime)));
+        scored.into_iter().take(limit).map(|(_, f)| f).collect()
+    }
+
+    // ---- Smart AI Clipboard History ----
+
+    pub fn record_clipboard(&self, kind: &str, preview: &str, content: &str) {
+        let ts = now_unix_sec();
+        let trimmed: String = content.chars().take(8000).collect();
+        if let Some(last) = self.recent_clipboard(1).into_iter().next() {
+            if last.content == trimmed {
+                return;
+            }
+        }
+        let sql = format!(
+            "INSERT INTO clipboard_history (ts, kind, preview, content) VALUES ({ts}, {}, {}, {});\
+             DELETE FROM clipboard_history WHERE id NOT IN (SELECT id FROM clipboard_history ORDER BY id DESC LIMIT 100);",
+            sql_quote(kind),
+            sql_quote(preview),
+            sql_quote(&trimmed),
+        );
+        let _ = self.exec_sql(&sql);
+    }
+
+    pub fn recent_clipboard(&self, limit: usize) -> Vec<ClipboardEntry> {
+        let sql = format!(
+            "SELECT id, ts, kind, preview, content FROM clipboard_history ORDER BY ts DESC LIMIT {limit};"
+        );
+        self.query_json(&sql)
+            .into_iter()
+            .filter_map(|r| {
+                Some(ClipboardEntry {
+                    id: r.get("id").and_then(Value::as_i64).unwrap_or(0),
+                    ts: r.get("ts").and_then(Value::as_f64).unwrap_or(0.0),
+                    kind: r.get("kind").and_then(Value::as_str).unwrap_or("text").into(),
+                    preview: r.get("preview").and_then(Value::as_str).unwrap_or("").into(),
+                    content: r.get("content").and_then(Value::as_str).unwrap_or("").into(),
+                })
+            })
+            .collect()
+    }
+
     pub fn clear_conversation(&self) {
         let _ = self.exec_sql("DELETE FROM conversation_turns; DELETE FROM session_context;");
     }
 
     pub fn clear_all(&self) {
         let _ = self.exec_sql(
-            "DELETE FROM activity_events; DELETE FROM knowledge_facts; DELETE FROM suggestion_feedback; DELETE FROM conversation_turns; DELETE FROM session_context;",
+            "DELETE FROM activity_events; DELETE FROM knowledge_facts; DELETE FROM suggestion_feedback; \
+             DELETE FROM conversation_turns; DELETE FROM session_context; DELETE FROM learned_skills; \
+             DELETE FROM recall_snapshots; DELETE FROM file_index; DELETE FROM clipboard_history;",
         );
     }
 

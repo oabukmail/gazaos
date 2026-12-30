@@ -148,6 +148,7 @@ log "Installing native Rust Gaza AI ('Hey Gaza' — Live Vision, Human Input, Cl
 install -Dm755 "${STAGE}/rust-bin/gaza-ai-daemon" /usr/local/bin/gaza-ai-daemon
 install -Dm755 "${STAGE}/rust-bin/gaza-ai-ctl" /usr/local/bin/gaza-ai-ctl
 install -Dm755 "${STAGE}/rust-bin/gaza-ai-settings" /usr/local/bin/gaza-ai-settings
+install -Dm755 "${STAGE}/rust-bin/gaza-ai-hud" /usr/local/bin/gaza-ai-hud
 install -Dm755 "${STAGE}/rust-bin/gaza-ai-popup" /usr/local/bin/gaza-ai-popup
 install -Dm755 "${STAGE}/rust-bin/gaza-inputd" /usr/local/bin/gaza-inputd
 install -Dm644 "${STAGE}/branding/gnome/gaza-ai-settings.desktop" /usr/share/applications/gaza-ai-settings.desktop

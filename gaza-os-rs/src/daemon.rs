@@ -356,6 +356,9 @@ impl GazaAIDaemon {
                         last_synth = now;
                     }
                 }
+                if cfg.recall_enabled && !cfg.privacy_shield_active {
+                    let _ = crate::features::capture_recall_snapshot(&cfg, &mem);
+                }
                 seen_apps = running.clone();
 
                 if cfg.suggestions_enabled {

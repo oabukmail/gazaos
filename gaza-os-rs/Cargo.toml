@@ -33,6 +33,10 @@ path = "src/bin/gazaos-welcome.rs"
 name = "gaza-inputd"
 path = "src/bin/gaza-inputd.rs"
 
+[[bin]]
+name = "gaza-ai-hud"
+path = "src/bin/gaza-ai-hud.rs"
+
 [profile.release]
 opt-level = 3
 lto = true

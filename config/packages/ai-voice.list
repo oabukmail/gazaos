@@ -12,3 +12,6 @@ speech-dispatcher
 playerctl
 brightnessctl
 libnotify-bin
+tesseract-ocr
+tesseract-ocr-ara
+poppler-utils

@@ -607,3 +607,113 @@ fn test_speech_to_speech_and_text_to_text_modality_pipeline() {
     assert!(stt_payload.contains("\"inlineData\""));
 }
 
+#[test]
+fn test_all_eight_gazaos_superpowers() {
+    use gaza_ai::features::{
+        activate_smart_mode, analyze_clipboard, classify_clipboard, index_user_files,
+        organize_downloads, query_recall, run_learned_skill, run_os_doctor, search_files_semantic,
+        set_privacy_shield,
+    };
+
+    let dir = temp_dir("superpowers");
+    let db = dir.join("memory.db");
+    let mem = MemoryStore::new(Some(db));
+    let mut cfg = GazaAIConfig::load(Some(&dir));
+    cfg.ai_provider = "gemini".into();
+    cfg.save(Some(&dir)).unwrap();
+
+    // 1. Smart Context Modes (English + Arabic intent parsing & dry-run activation)
+    let brain = GazaAIBrain::new(cfg.clone(), Some(mem.clone()));
+    assert_eq!(brain.parse("activate coding mode").action, "smart_mode");
+    assert_eq!(brain.parse("وضع البرمجة").action, "smart_mode");
+    assert_eq!(brain.parse("وضع التصميم").action, "smart_mode");
+    let mode_msg = activate_smart_mode("coding", &mut cfg, Some(&dir), Some(&mem), true);
+    assert!(mode_msg.contains("coding"));
+    assert_eq!(cfg.active_smart_mode, "coding");
+
+    // 2. Sovereign Privacy Shield (saves previous provider, forces ollama, pauses Recall, restores cleanly)
+    assert_eq!(brain.parse("فعّل درع الخصوصية").action, "privacy_shield");
+    let on_msg = set_privacy_shield(true, &mut cfg, Some(&dir), true);
+    assert!(on_msg.contains("Privacy Shield ON"));
+    assert!(cfg.privacy_shield_active);
+    assert_eq!(cfg.ai_provider, "ollama");
+    assert!(!cfg.recall_enabled);
+
+    let off_msg = set_privacy_shield(false, &mut cfg, Some(&dir), true);
+    assert!(off_msg.contains("Privacy Shield OFF"));
+    assert!(!cfg.privacy_shield_active);
+    assert_eq!(cfg.ai_provider, "gemini");
+    assert!(cfg.recall_enabled);
+
+    // 3. Teach-by-Demonstration Skills (save, retrieve, dry-run replay, run_count increment)
+    assert_eq!(brain.parse("learn skill daily backup").action, "teach_skill");
+    assert_eq!(brain.parse("run skill daily backup").action, "run_skill");
+    mem.save_skill(
+        "daily backup",
+        "Demonstrated backup workflow",
+        "Open terminal and sync project",
+        r#"["Focus terminal","Run sync"]"#,
+    );
+    let (ok_sk, sk_msg) = run_learned_skill("daily backup", &cfg, &mem, true, |_| {});
+    assert!(ok_sk && sk_msg.contains("daily backup"));
+    assert_eq!(mem.get_skill("daily backup").unwrap().run_count, 1);
+
+    // 4. Self-Healing OS Doctor
+    assert_eq!(brain.parse("افحص النظام").action, "os_doctor");
+    let doc = run_os_doctor();
+    assert!(doc.health_score <= 100);
+    assert!(doc.summary_text.contains("GazaOS Health:"));
+
+    // 5. Semantic Local File Search & Downloads Organizer
+    let docs_dir = dir.join("docs");
+    let dl_dir = dir.join("downloads");
+    fs::create_dir_all(&docs_dir).unwrap();
+    fs::create_dir_all(&dl_dir).unwrap();
+    fs::write(
+        docs_dir.join("notes_q4.txt"),
+        "PostgreSQL database connection pool configuration for GazaOS backend",
+    )
+    .unwrap();
+    fs::write(dl_dir.join("invoice_oct.pdf"), "PDF content").unwrap();
+    fs::write(dl_dir.join("photo.png"), "PNG").unwrap();
+
+    let indexed = index_user_files(Some(&[docs_dir.clone()]), &mem);
+    assert_eq!(indexed, 1);
+    let hits = search_files_semantic("database connection", Some(&[docs_dir]), &mem);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].filename, "notes_q4.txt");
+
+    let org_msg = organize_downloads(Some(&dl_dir), false);
+    assert!(org_msg.contains("Organized 2"));
+    assert!(dl_dir.join("Documents/invoice_oct.pdf").is_file());
+    assert!(dl_dir.join("Images/photo.png").is_file());
+
+    // 6. Smart AI Clipboard classifier & analyzer
+    assert_eq!(classify_clipboard("https://gazaos.org").0, "url");
+    assert_eq!(classify_clipboard("error: panicked at src/main.rs:10").0, "error");
+    assert_eq!(classify_clipboard("fn main() { println!(\"hi\"); }").0, "code");
+    assert_eq!(classify_clipboard("مرحبا بك في غزة").0, "arabic_text");
+    let mut builtin_cfg = cfg.clone();
+    builtin_cfg.ai_provider = "builtin".into();
+    let clip_out = analyze_clipboard(&builtin_cfg, &mem, Some("error: failed to connect"));
+    assert!(clip_out.contains("[Clipboard: error]"));
+    assert_eq!(mem.recent_clipboard(5).len(), 1);
+
+    // 7. Private Local Recall Timeline (record, search, wipe)
+    assert_eq!(brain.parse("شو كنت فاتح قبل شوي").action, "query_recall");
+    mem.record_recall("firefox", "RTX 5090 Benchmark Review - Firefox", "Browsing GPU prices", "");
+    mem.record_recall("ptyxis", "cargo build error - Terminal", "Compiling Rust", "");
+    let rec_out = query_recall("benchmark", &mem);
+    assert!(rec_out.contains("RTX 5090"));
+    mem.clear_recall();
+    assert!(mem.recent_recall(5).is_empty());
+
+    // 8. Live Subtitles & Screen Translate intent parsing
+    assert_eq!(brain.parse("start live subtitles").action, "live_subtitles");
+    assert_eq!(brain.parse("شغل الترجمة الفورية").action, "live_subtitles");
+    assert_eq!(brain.parse("ترجم الشاشة").action, "translate_screen");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+

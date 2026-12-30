@@ -73,7 +73,7 @@ cp -a "${ROOT_DIR}/branding" "${STAGE_DIR}/"
 cp -a "${ROOT_DIR}/calamares" "${STAGE_DIR}/"
 cp -a "${ROOT_DIR}/rootfs-overlay" "${STAGE_DIR}/"
 cp -a "${SCRIPT_DIR}/chroot-setup.sh" "${STAGE_DIR}/chroot-setup.sh"
-for bin in gaza-ai-daemon gaza-ai-ctl gaza-ai-popup gaza-ai-settings gazaos-welcome gaza-inputd; do
+for bin in gaza-ai-daemon gaza-ai-ctl gaza-ai-popup gaza-ai-settings gaza-ai-hud gazaos-welcome gaza-inputd; do
     cp -a "${ROOT_DIR}/gaza-os-rs/target/release/${bin}" "${STAGE_DIR}/rust-bin/${bin}"
 done
 chmod +x "${STAGE_DIR}/chroot-setup.sh"

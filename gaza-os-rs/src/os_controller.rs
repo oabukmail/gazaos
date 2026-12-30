@@ -205,6 +205,109 @@ impl OSController {
             "set_provider" => self.act_set_provider(params),
             "remember_fact" => self.act_remember_fact(params),
             "recall_facts" => self.act_recall_facts(params),
+            "smart_mode" => {
+                let mode = params.get("mode").and_then(Value::as_str).unwrap_or("normal");
+                let msg = crate::features::activate_smart_mode(
+                    mode,
+                    &mut self.config,
+                    self.config_dir.as_deref(),
+                    self.memory.as_ref(),
+                    self.dry_run,
+                );
+                ActionResult { ok: true, message: msg, action: "smart_mode".into(), needs_confirmation: false, pending_action: None }
+            }
+            "os_doctor" => {
+                let heal = params.get("heal").and_then(Value::as_bool).unwrap_or(false);
+                let msg = if heal {
+                    crate::features::auto_heal_system(self.dry_run)
+                } else {
+                    crate::features::run_os_doctor().summary_text
+                };
+                ActionResult { ok: true, message: msg, action: "os_doctor".into(), needs_confirmation: false, pending_action: None }
+            }
+            "privacy_shield" => {
+                let enable = params.get("enable").and_then(Value::as_bool).unwrap_or(!self.config.privacy_shield_active);
+                let msg = crate::features::set_privacy_shield(
+                    enable,
+                    &mut self.config,
+                    self.config_dir.as_deref(),
+                    self.dry_run,
+                );
+                ActionResult { ok: true, message: msg, action: "privacy_shield".into(), needs_confirmation: false, pending_action: None }
+            }
+            "live_subtitles" => {
+                let state = params.get("state").and_then(Value::as_str).unwrap_or("toggle");
+                let lang = params.get("lang").and_then(Value::as_str);
+                let msg = if self.dry_run {
+                    format!("[dry-run] live_subtitles({state})")
+                } else {
+                    match state {
+                        "start" | "on" => crate::features::start_live_subtitles(lang),
+                        "stop" | "off" => crate::features::stop_live_subtitles(),
+                        _ => crate::features::toggle_live_subtitles(lang),
+                    }
+                };
+                ActionResult { ok: true, message: msg, action: "live_subtitles".into(), needs_confirmation: false, pending_action: None }
+            }
+            "translate_screen" => {
+                let lang = params.get("lang").and_then(Value::as_str);
+                let msg = if self.dry_run {
+                    "[dry-run] translate_screen".into()
+                } else {
+                    crate::features::translate_screen_now(&self.config, lang)
+                };
+                ActionResult { ok: true, message: msg, action: "translate_screen".into(), needs_confirmation: false, pending_action: None }
+            }
+            "teach_skill" => {
+                let mode = params.get("mode").and_then(Value::as_str).unwrap_or("start");
+                let name = params.get("name").and_then(Value::as_str).unwrap_or("custom skill");
+                let msg = if mode == "stop" {
+                    let mem = self.memory.clone().unwrap_or_else(|| MemoryStore::new(None));
+                    crate::features::stop_teach_skill(&mem)
+                } else if self.dry_run {
+                    format!("[dry-run] start_teach_skill({name})")
+                } else {
+                    crate::features::start_teach_skill(name)
+                };
+                ActionResult { ok: true, message: msg, action: "teach_skill".into(), needs_confirmation: false, pending_action: None }
+            }
+            "run_skill" => {
+                let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+                let mem = self.memory.clone().unwrap_or_else(|| MemoryStore::new(None));
+                let (ok, msg) = crate::features::run_learned_skill(name, &self.config, &mem, self.dry_run, |_| {});
+                ActionResult { ok, message: msg, action: "run_skill".into(), needs_confirmation: false, pending_action: None }
+            }
+            "semantic_search" => {
+                let q = params.get("query").and_then(Value::as_str).unwrap_or("");
+                let mem = self.memory.clone().unwrap_or_else(|| MemoryStore::new(None));
+                let hits = crate::features::search_files_semantic(q, None, &mem);
+                let msg = if hits.is_empty() {
+                    format!("No indexed local files matched '{q}'.")
+                } else {
+                    let lines: Vec<String> = hits
+                        .iter()
+                        .map(|f| format!("• [{}] {} ({})", f.category, f.filename, f.path))
+                        .collect();
+                    format!("Matching local files for '{q}':\n{}", lines.join("\n"))
+                };
+                ActionResult { ok: true, message: msg, action: "semantic_search".into(), needs_confirmation: false, pending_action: None }
+            }
+            "organize_downloads" => {
+                let msg = crate::features::organize_downloads(None, self.dry_run);
+                ActionResult { ok: true, message: msg, action: "organize_downloads".into(), needs_confirmation: false, pending_action: None }
+            }
+            "analyze_clipboard" => {
+                let mem = self.memory.clone().unwrap_or_else(|| MemoryStore::new(None));
+                let txt = params.get("text").and_then(Value::as_str);
+                let msg = crate::features::analyze_clipboard(&self.config, &mem, txt);
+                ActionResult { ok: true, message: msg, action: "analyze_clipboard".into(), needs_confirmation: false, pending_action: None }
+            }
+            "query_recall" => {
+                let q = params.get("query").and_then(Value::as_str).unwrap_or("");
+                let mem = self.memory.clone().unwrap_or_else(|| MemoryStore::new(None));
+                let msg = crate::features::query_recall(q, &mem);
+                ActionResult { ok: true, message: msg, action: "query_recall".into(), needs_confirmation: false, pending_action: None }
+            }
             "run_command" => self.act_run_command(params, confirmed),
             "reply" => ActionResult {
                 ok: true,

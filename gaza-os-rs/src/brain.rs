@@ -998,6 +998,103 @@ pub fn parse_builtin(text: &str) -> ParsedIntent {
         }
     }
 
+    // 5b. GazaOS Exclusive Superpowers (English + Arabic — instant even 100% offline!)
+    // Sovereign Privacy Shield
+    if low.contains("privacy shield") || norm.contains("درع الخصوصيه") || norm.contains("وضع الخصوصيه") {
+        let enable = !(low.contains("off") || low.contains("disable") || low.contains("stop") || norm.contains("اطف") || norm.contains("ايقاف") || norm.contains("اغلاق"));
+        return ParsedIntent::simple("privacy_shield", vec![("enable", Value::Bool(enable))], "builtin");
+    }
+    // Smart Context Modes (Coding, Design, Study, Focus, Normal)
+    if low.contains("coding mode") || low.contains("dev mode") || norm.contains("وضع البرمجه") {
+        return ParsedIntent::simple("smart_mode", vec![("mode", Value::String("coding".into()))], "builtin");
+    }
+    if low.contains("design mode") || norm.contains("وضع التصميم") {
+        return ParsedIntent::simple("smart_mode", vec![("mode", Value::String("design".into()))], "builtin");
+    }
+    if low.contains("study mode") || norm.contains("وضع الدراسه") {
+        return ParsedIntent::simple("smart_mode", vec![("mode", Value::String("study".into()))], "builtin");
+    }
+    if low.contains("focus mode") || low.contains("gaming mode") || norm.contains("وضع التركيز") || norm.contains("وضع الالعاب") {
+        return ParsedIntent::simple("smart_mode", vec![("mode", Value::String("focus".into()))], "builtin");
+    }
+    if low.contains("normal mode") || norm.contains("الوضع العادي") {
+        return ParsedIntent::simple("smart_mode", vec![("mode", Value::String("normal".into()))], "builtin");
+    }
+    // Self-Healing OS Doctor
+    if low.contains("auto heal") || low.contains("fix system") || low.contains("repair system") || norm.contains("اصلح النظام") {
+        return ParsedIntent::simple("os_doctor", vec![("heal", Value::Bool(true))], "builtin");
+    }
+    if low.contains("os doctor") || low.contains("system health") || low.contains("check health") || norm.contains("افحص النظام") || norm.contains("فحص النظام") {
+        return ParsedIntent::simple("os_doctor", vec![("heal", Value::Bool(false))], "builtin");
+    }
+    // System-Wide Live Subtitles & Instant Screen Translate
+    if low.contains("live subtitles") || low.contains("subtitles") || norm.contains("الترجمه الفوريه") || norm.contains("ترجمه فوريه") {
+        let state = if low.contains("stop") || low.contains("off") || low.contains("hide") || norm.contains("ايقاف") || norm.contains("اطف") {
+            "stop"
+        } else {
+            "start"
+        };
+        return ParsedIntent::simple("live_subtitles", vec![("state", Value::String(state.into()))], "builtin");
+    }
+    if low.contains("translate screen") || low.contains("translate this screen") || norm.contains("ترجم الشاشه") {
+        return ParsedIntent::simple("translate_screen", vec![], "builtin");
+    }
+    // Teach-by-Demonstration Skills
+    if low.contains("stop learning") || low.contains("stop teaching") || norm.contains("توقف عن التعلم") || norm.contains("انهاء التعلم") {
+        return ParsedIntent::simple("teach_skill", vec![("mode", Value::String("stop".into()))], "builtin");
+    }
+    for pat in ["learn skill ", "teach skill ", "learn a skill called ", "learn a skill named ", "تعلم مهمه ", "تعلم مهاره "] {
+        if let Some(idx) = norm.find(pat) {
+            let name = norm[idx + pat.len()..].trim();
+            if !name.is_empty() {
+                return ParsedIntent::simple(
+                    "teach_skill",
+                    vec![("mode", Value::String("start".into())), ("name", Value::String(name.to_string()))],
+                    "builtin",
+                );
+            }
+        }
+    }
+    for pat in ["run skill ", "replay skill ", "execute skill ", "شغل مهمه ", "نفذ مهمه ", "شغل مهاره "] {
+        if let Some(idx) = norm.find(pat) {
+            let name = norm[idx + pat.len()..].trim();
+            if !name.is_empty() {
+                return ParsedIntent::simple("run_skill", vec![("name", Value::String(name.to_string()))], "builtin");
+            }
+        }
+    }
+    // Smart Downloads Organizer & Semantic Local File Search
+    if low.contains("organize downloads") || low.contains("clean downloads") || norm.contains("رتب التنزيلات") {
+        return ParsedIntent::simple("organize_downloads", vec![], "builtin");
+    }
+    for pat in ["search my files for ", "find document about ", "find file about ", "ابحث في ملفاتي عن ", "هات ملف "] {
+        if let Some(idx) = norm.find(pat) {
+            let q = norm[idx + pat.len()..].trim();
+            if !q.is_empty() {
+                return ParsedIntent::simple("semantic_search", vec![("query", Value::String(q.to_string()))], "builtin");
+            }
+        }
+    }
+    // Smart AI Clipboard
+    if low.contains("clipboard") || low.contains("what did i copy") || norm.contains("الحافظه") || norm.contains("اللي نسخته") {
+        return ParsedIntent::simple("analyze_clipboard", vec![], "builtin");
+    }
+    // Private Local Recall Timeline
+    for pat in [
+        "what was i working on",
+        "what was i doing",
+        "recall timeline ",
+        "local recall ",
+        "شو كنت فاتح",
+        "وين كنت قبل",
+        "الموقع اللي كنت فاتحه",
+    ] {
+        if let Some(idx) = norm.find(pat) {
+            let q = norm[idx + pat.len()..].trim();
+            return ParsedIntent::simple("query_recall", vec![("query", Value::String(q.to_string()))], "builtin");
+        }
+    }
+
     // 6. Current time
     if low.contains("what time") || low.contains("current time") || norm.contains("كم الساعه") {
         return ParsedIntent::simple("tell_time", vec![], "builtin");

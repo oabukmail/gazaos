@@ -49,6 +49,25 @@ extern void gaza_set_theme(int dark);
 extern void gaza_spawn_app(const char *cmd);
 extern void gaza_handle_popup_outcome(const char *payload_json, const char *outcome);
 extern void gaza_free_string(char *ptr);
+extern char *gaza_activate_smart_mode(const char *mode);
+extern char *gaza_run_os_doctor(void);
+extern char *gaza_auto_heal(void);
+extern int gaza_get_privacy_shield(void);
+extern char *gaza_set_privacy_shield(int enable);
+extern int gaza_is_subtitles_running(void);
+extern char *gaza_toggle_live_subtitles(const char *lang);
+extern void gaza_translate_screen_async(GazaAgentCallback cb, void *user_data);
+extern int gaza_is_teaching_skill(void);
+extern char *gaza_teach_skill_toggle(const char *name);
+extern char *gaza_list_skills(void);
+extern void gaza_run_skill_async(const char *name, GazaAgentCallback cb, void *user_data);
+extern char *gaza_semantic_search(const char *query);
+extern char *gaza_organize_downloads(void);
+extern char *gaza_analyze_clipboard(void);
+extern char *gaza_query_recall(const char *query);
+extern void gaza_clear_recall(void);
+extern int gaza_get_recall_enabled(void);
+extern void gaza_set_recall_enabled(int enabled);
 
 /* Fast native live-screen frame scaler & JPEG encoder for multimodal AI vision */
 int gaza_scale_image_to_jpeg(
@@ -206,6 +225,17 @@ typedef struct {
     AdwActionRow *cmd_result_row;
     GtkLabel *chat_history_label;
     GtkLabel *knowledge_label;
+    AdwSwitchRow *privacy_shield;
+    AdwSwitchRow *recall_switch;
+    GtkEditable *sub_lang;
+    GtkWidget *sub_btn;
+    GtkEditable *skill_entry;
+    GtkWidget *teach_btn;
+    GtkLabel *skills_label;
+    GtkLabel *doctor_label;
+    GtkEditable *search_entry;
+    GtkEditable *recall_entry;
+    GtkLabel *tools_out_label;
     gboolean initializing;
 } SettingsUI;
 
@@ -384,6 +414,154 @@ static void on_clear_memory(GtkWidget *btn, gpointer user_data) {
     refresh_chat_history(ui);
     refresh_knowledge_label(ui);
     show_plain_toast(ui->win, "Cleared all learned habits and personal knowledge.");
+}
+
+static void refresh_skills_label(SettingsUI *ui) {
+    if (!ui->skills_label) return;
+    char *s = gaza_list_skills();
+    gtk_label_set_text(ui->skills_label, s);
+    gaza_free_string(s);
+}
+
+static void on_smart_mode_clicked(GtkWidget *btn, gpointer user_data) {
+    SettingsUI *ui = (SettingsUI *)user_data;
+    const char *mode = (const char *)g_object_get_data(G_OBJECT(btn), "gaza-mode");
+    if (!mode) return;
+    char *msg = gaza_activate_smart_mode(mode);
+    show_plain_toast(ui->win, msg);
+    if (ui->tools_out_label) gtk_label_set_text(ui->tools_out_label, msg);
+    gaza_free_string(msg);
+}
+
+static void on_doctor_check(GtkWidget *btn, gpointer user_data) {
+    (void)btn;
+    SettingsUI *ui = (SettingsUI *)user_data;
+    char *rep = gaza_run_os_doctor();
+    if (ui->doctor_label) gtk_label_set_text(ui->doctor_label, rep);
+    show_plain_toast(ui->win, "OS Doctor health scan complete.");
+    gaza_free_string(rep);
+}
+
+static void on_doctor_heal(GtkWidget *btn, gpointer user_data) {
+    (void)btn;
+    SettingsUI *ui = (SettingsUI *)user_data;
+    char *res = gaza_auto_heal();
+    if (ui->doctor_label) gtk_label_set_text(ui->doctor_label, res);
+    show_plain_toast(ui->win, res);
+    gaza_free_string(res);
+}
+
+static void on_privacy_shield_changed(GObject *row, GParamSpec *pspec, gpointer user_data) {
+    (void)pspec;
+    SettingsUI *ui = (SettingsUI *)user_data;
+    if (ui->initializing) return;
+    gboolean active = adw_switch_row_get_active(ADW_SWITCH_ROW(row));
+    char *msg = gaza_set_privacy_shield(active ? 1 : 0);
+    show_plain_toast(ui->win, msg);
+    if (ui->tools_out_label) gtk_label_set_text(ui->tools_out_label, msg);
+    if (ui->recall_switch) {
+        ui->initializing = TRUE;
+        adw_switch_row_set_active(ui->recall_switch, gaza_get_recall_enabled() != 0);
+        ui->initializing = FALSE;
+    }
+    gaza_free_string(msg);
+}
+
+static void on_recall_switch_changed(GObject *row, GParamSpec *pspec, gpointer user_data) {
+    (void)pspec;
+    SettingsUI *ui = (SettingsUI *)user_data;
+    if (ui->initializing) return;
+    gboolean active = adw_switch_row_get_active(ADW_SWITCH_ROW(row));
+    gaza_set_recall_enabled(active ? 1 : 0);
+    show_plain_toast(ui->win, active ? "Private Local Recall enabled (100% on-device)." : "Private Local Recall paused.");
+}
+
+static void on_recall_search(GtkWidget *widget, gpointer user_data) {
+    (void)widget;
+    SettingsUI *ui = (SettingsUI *)user_data;
+    const char *q = ui->recall_entry ? gtk_editable_get_text(ui->recall_entry) : "";
+    char *res = gaza_query_recall(q);
+    if (ui->tools_out_label) gtk_label_set_text(ui->tools_out_label, res);
+    gaza_free_string(res);
+}
+
+static void on_recall_wipe(GtkWidget *btn, gpointer user_data) {
+    (void)btn;
+    SettingsUI *ui = (SettingsUI *)user_data;
+    gaza_clear_recall();
+    if (ui->tools_out_label) gtk_label_set_text(ui->tools_out_label, "All Private Local Recall snapshots wiped.");
+    show_plain_toast(ui->win, "Wiped all Private Local Recall history.");
+}
+
+static void on_subtitles_toggle(GtkWidget *btn, gpointer user_data) {
+    SettingsUI *ui = (SettingsUI *)user_data;
+    const char *lang = ui->sub_lang ? gtk_editable_get_text(ui->sub_lang) : "ar";
+    char *msg = gaza_toggle_live_subtitles(lang);
+    gtk_button_set_label(GTK_BUTTON(btn), gaza_is_subtitles_running() ? "Stop Live Subtitles" : "Start Live Subtitles");
+    show_plain_toast(ui->win, msg);
+    if (ui->tools_out_label) gtk_label_set_text(ui->tools_out_label, msg);
+    gaza_free_string(msg);
+}
+
+static void on_translate_screen(GtkWidget *btn, gpointer user_data) {
+    (void)btn;
+    SettingsUI *ui = (SettingsUI *)user_data;
+    if (ui->cmd_result_row) set_row_subtitle_plain(ui->cmd_result_row, "Translating live screen...");
+    gaza_translate_screen_async(on_agent_progress_cb, ui);
+    show_plain_toast(ui->win, "Translating visible screen...");
+}
+
+static void on_teach_skill_toggle(GtkWidget *btn, gpointer user_data) {
+    SettingsUI *ui = (SettingsUI *)user_data;
+    const char *name = ui->skill_entry ? gtk_editable_get_text(ui->skill_entry) : "daily setup";
+    char *msg = gaza_teach_skill_toggle((name && name[0]) ? name : "daily setup");
+    gtk_button_set_label(GTK_BUTTON(btn), gaza_is_teaching_skill() ? "Stop & Save Skill" : "Teach Skill");
+    refresh_skills_label(ui);
+    show_plain_toast(ui->win, msg);
+    if (ui->tools_out_label) gtk_label_set_text(ui->tools_out_label, msg);
+    gaza_free_string(msg);
+}
+
+static void on_run_skill(GtkWidget *btn, gpointer user_data) {
+    (void)btn;
+    SettingsUI *ui = (SettingsUI *)user_data;
+    const char *name = ui->skill_entry ? gtk_editable_get_text(ui->skill_entry) : "";
+    if (!name || !name[0]) {
+        show_plain_toast(ui->win, "Enter a saved skill name first.");
+        return;
+    }
+    gtk_widget_set_sensitive(ui->run_btn, FALSE);
+    if (ui->talk_btn) gtk_widget_set_sensitive(ui->talk_btn, FALSE);
+    gtk_widget_set_sensitive(ui->stop_btn, TRUE);
+    gaza_run_skill_async(name, on_agent_progress_cb, ui);
+    show_plain_toast(ui->win, "Replaying learned skill with Live Vision...");
+}
+
+static void on_semantic_search(GtkWidget *widget, gpointer user_data) {
+    (void)widget;
+    SettingsUI *ui = (SettingsUI *)user_data;
+    const char *q = ui->search_entry ? gtk_editable_get_text(ui->search_entry) : "";
+    char *res = gaza_semantic_search(q);
+    if (ui->tools_out_label) gtk_label_set_text(ui->tools_out_label, res);
+    gaza_free_string(res);
+}
+
+static void on_organize_downloads(GtkWidget *btn, gpointer user_data) {
+    (void)btn;
+    SettingsUI *ui = (SettingsUI *)user_data;
+    char *res = gaza_organize_downloads();
+    if (ui->tools_out_label) gtk_label_set_text(ui->tools_out_label, res);
+    show_plain_toast(ui->win, res);
+    gaza_free_string(res);
+}
+
+static void on_analyze_clipboard(GtkWidget *btn, gpointer user_data) {
+    (void)btn;
+    SettingsUI *ui = (SettingsUI *)user_data;
+    char *res = gaza_analyze_clipboard();
+    if (ui->tools_out_label) gtk_label_set_text(ui->tools_out_label, res);
+    show_plain_toast(ui->win, "Analyzed clipboard.");
+    gaza_free_string(res);
 }
 
 static void activate_settings(GtkApplication *app, gpointer user_data) {
@@ -713,6 +891,177 @@ static void activate_settings(GtkApplication *app, gpointer user_data) {
     adw_preferences_page_add(ADW_PREFERENCES_PAGE(mem_page), ADW_PREFERENCES_GROUP(kg));
     adw_preferences_window_add(ADW_PREFERENCES_WINDOW(win), ADW_PREFERENCES_PAGE(mem_page));
 
+    /* ---- PAGE 4: GazaOS Exclusive Superpowers ---- */
+    GtkWidget *sp_page = adw_preferences_page_new();
+    adw_preferences_page_set_title(ADW_PREFERENCES_PAGE(sp_page), "Superpowers");
+    adw_preferences_page_set_icon_name(ADW_PREFERENCES_PAGE(sp_page), "starred-symbolic");
+
+    /* 4.1 Smart Context Modes */
+    GtkWidget *mg = adw_preferences_group_new();
+    set_group_title_plain(mg, "Smart Context Modes (1-Click Workspace Presets)");
+    set_group_desc_plain(mg, "Automatically switches theme, Do Not Disturb, launches curated apps & tiles windows.");
+    GtkWidget *modes_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_margin_top(modes_box, 6);
+    gtk_widget_set_margin_bottom(modes_box, 6);
+    const char *mode_ids[] = { "coding", "design", "study", "focus", "normal", NULL };
+    const char *mode_names[] = { "Coding", "Design", "Study", "Focus", "Normal", NULL };
+    for (int i = 0; mode_ids[i] != NULL; i++) {
+        GtkWidget *mb = gtk_button_new_with_label(mode_names[i]);
+        gtk_widget_add_css_class(mb, "pill");
+        if (i == 0) gtk_widget_add_css_class(mb, "suggested-action");
+        g_object_set_data(G_OBJECT(mb), "gaza-mode", (gpointer)mode_ids[i]);
+        g_signal_connect(mb, "clicked", G_CALLBACK(on_smart_mode_clicked), ui);
+        gtk_box_append(GTK_BOX(modes_box), mb);
+    }
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(mg), modes_box);
+    adw_preferences_page_add(ADW_PREFERENCES_PAGE(sp_page), ADW_PREFERENCES_GROUP(mg));
+
+    /* 4.2 System-Wide Live Subtitles & Instant Screen Translate */
+    GtkWidget *subg = adw_preferences_group_new();
+    set_group_title_plain(subg, "System-Wide Live Subtitles & Instant Screen Translate");
+    set_group_desc_plain(subg, "Captures desktop audio (YouTube, Zoom, VLC) via PipeWire and renders live translated captions over GNOME 50.");
+
+    GtkWidget *sub_row = adw_entry_row_new();
+    set_row_title_plain(sub_row, "Subtitle Target Language (e.g. ar, en, fr, es)");
+    gtk_editable_set_text(GTK_EDITABLE(sub_row), "ar");
+    ui->sub_lang = GTK_EDITABLE(sub_row);
+    GtkWidget *sub_btns = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_set_valign(sub_btns, GTK_ALIGN_CENTER);
+    GtkWidget *sub_btn = gtk_button_new_with_label(gaza_is_subtitles_running() ? "Stop Live Subtitles" : "Start Live Subtitles");
+    gtk_widget_add_css_class(sub_btn, "suggested-action");
+    g_signal_connect(sub_btn, "clicked", G_CALLBACK(on_subtitles_toggle), ui);
+    ui->sub_btn = sub_btn;
+    GtkWidget *tr_btn = gtk_button_new_with_label("Translate Screen");
+    g_signal_connect(tr_btn, "clicked", G_CALLBACK(on_translate_screen), ui);
+    gtk_box_append(GTK_BOX(sub_btns), sub_btn);
+    gtk_box_append(GTK_BOX(sub_btns), tr_btn);
+    adw_entry_row_add_suffix(ADW_ENTRY_ROW(sub_row), sub_btns);
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(subg), sub_row);
+    adw_preferences_page_add(ADW_PREFERENCES_PAGE(sp_page), ADW_PREFERENCES_GROUP(subg));
+
+    /* 4.3 Sovereign Privacy Shield & Private Local Recall */
+    GtkWidget *privg = adw_preferences_group_new();
+    set_group_title_plain(privg, "Sovereign Privacy Shield & Private Local Recall");
+
+    GtkWidget *ps_row = adw_switch_row_new();
+    set_row_title_plain(ps_row, "Sovereign Privacy Shield (100% Offline Mode)");
+    set_row_subtitle_plain(ADW_ACTION_ROW(ps_row), "Forces local Ollama only, hardware-mutes microphone, pauses Recall & blocks cloud APIs");
+    adw_switch_row_set_active(ADW_SWITCH_ROW(ps_row), gaza_get_privacy_shield() != 0);
+    g_signal_connect(ps_row, "notify::active", G_CALLBACK(on_privacy_shield_changed), ui);
+    ui->privacy_shield = ADW_SWITCH_ROW(ps_row);
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(privg), ps_row);
+
+    GtkWidget *rc_sw = adw_switch_row_new();
+    set_row_title_plain(rc_sw, "Private Local Recall (100% On-Device 0600 SQLite)");
+    set_row_subtitle_plain(ADW_ACTION_ROW(rc_sw), "Lightweight local timeline of your open windows so you can ask what you were working on earlier");
+    adw_switch_row_set_active(ADW_SWITCH_ROW(rc_sw), gaza_get_recall_enabled() != 0);
+    g_signal_connect(rc_sw, "notify::active", G_CALLBACK(on_recall_switch_changed), ui);
+    ui->recall_switch = ADW_SWITCH_ROW(rc_sw);
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(privg), rc_sw);
+
+    GtkWidget *rc_row = adw_entry_row_new();
+    set_row_title_plain(rc_row, "Search Private Local Recall (e.g. firefox, terminal, blender)");
+    GtkWidget *rc_btns = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_set_valign(rc_btns, GTK_ALIGN_CENTER);
+    GtkWidget *rc_find = gtk_button_new_with_label("Search");
+    g_signal_connect(rc_find, "clicked", G_CALLBACK(on_recall_search), ui);
+    g_signal_connect(rc_row, "entry-activated", G_CALLBACK(on_recall_search), ui);
+    GtkWidget *rc_wipe = gtk_button_new_with_label("Wipe Recall");
+    gtk_widget_add_css_class(rc_wipe, "destructive-action");
+    g_signal_connect(rc_wipe, "clicked", G_CALLBACK(on_recall_wipe), ui);
+    gtk_box_append(GTK_BOX(rc_btns), rc_find);
+    gtk_box_append(GTK_BOX(rc_btns), rc_wipe);
+    adw_entry_row_add_suffix(ADW_ENTRY_ROW(rc_row), rc_btns);
+    ui->recall_entry = GTK_EDITABLE(rc_row);
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(privg), rc_row);
+    adw_preferences_page_add(ADW_PREFERENCES_PAGE(sp_page), ADW_PREFERENCES_GROUP(privg));
+
+    /* 4.4 Teach-by-Demonstration Vision-Adaptive Skills */
+    GtkWidget *skg = adw_preferences_group_new();
+    set_group_title_plain(skg, "Teach-by-Demonstration Skills (Learn Once, Replay Adaptively)");
+    GtkWidget *sk_row = adw_entry_row_new();
+    set_row_title_plain(sk_row, "Skill Name (e.g. daily report, export project)");
+    GtkWidget *sk_btns = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_set_valign(sk_btns, GTK_ALIGN_CENTER);
+    GtkWidget *teach_btn = gtk_button_new_with_label(gaza_is_teaching_skill() ? "Stop & Save Skill" : "Teach Skill");
+    gtk_widget_add_css_class(teach_btn, "suggested-action");
+    g_signal_connect(teach_btn, "clicked", G_CALLBACK(on_teach_skill_toggle), ui);
+    ui->teach_btn = teach_btn;
+    GtkWidget *play_sk = gtk_button_new_with_label("Run Skill");
+    g_signal_connect(play_sk, "clicked", G_CALLBACK(on_run_skill), ui);
+    gtk_box_append(GTK_BOX(sk_btns), teach_btn);
+    gtk_box_append(GTK_BOX(sk_btns), play_sk);
+    adw_entry_row_add_suffix(ADW_ENTRY_ROW(sk_row), sk_btns);
+    ui->skill_entry = GTK_EDITABLE(sk_row);
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(skg), sk_row);
+
+    GtkWidget *sk_lbl = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(sk_lbl), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(sk_lbl), TRUE);
+    gtk_widget_set_margin_top(sk_lbl, 6);
+    ui->skills_label = GTK_LABEL(sk_lbl);
+    refresh_skills_label(ui);
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(skg), sk_lbl);
+    adw_preferences_page_add(ADW_PREFERENCES_PAGE(sp_page), ADW_PREFERENCES_GROUP(skg));
+
+    /* 4.5 Self-Healing OS Doctor */
+    GtkWidget *docg = adw_preferences_group_new();
+    set_group_title_plain(docg, "Self-Healing OS Doctor (System Health & 1-Click Auto-Repair)");
+    GtkWidget *doc_row = adw_action_row_new();
+    set_row_title_plain(doc_row, "Linux 7.0 / systemd / APT / Storage / Network Diagnostics");
+    GtkWidget *doc_btns = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_set_valign(doc_btns, GTK_ALIGN_CENTER);
+    GtkWidget *scan_btn = gtk_button_new_with_label("Scan Health");
+    g_signal_connect(scan_btn, "clicked", G_CALLBACK(on_doctor_check), ui);
+    GtkWidget *heal_btn = gtk_button_new_with_label("Auto-Heal");
+    gtk_widget_add_css_class(heal_btn, "suggested-action");
+    g_signal_connect(heal_btn, "clicked", G_CALLBACK(on_doctor_heal), ui);
+    gtk_box_append(GTK_BOX(doc_btns), scan_btn);
+    gtk_box_append(GTK_BOX(doc_btns), heal_btn);
+    adw_action_row_add_suffix(ADW_ACTION_ROW(doc_row), doc_btns);
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(docg), doc_row);
+
+    GtkWidget *doc_lbl = gtk_label_new("Click 'Scan Health' to run live diagnostics.");
+    gtk_label_set_xalign(GTK_LABEL(doc_lbl), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(doc_lbl), TRUE);
+    gtk_label_set_selectable(GTK_LABEL(doc_lbl), TRUE);
+    gtk_widget_set_margin_top(doc_lbl, 6);
+    ui->doctor_label = GTK_LABEL(doc_lbl);
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(docg), doc_lbl);
+    adw_preferences_page_add(ADW_PREFERENCES_PAGE(sp_page), ADW_PREFERENCES_GROUP(docg));
+
+    /* 4.6 Semantic File Search, Downloads Organizer & Smart AI Clipboard */
+    GtkWidget *fsg = adw_preferences_group_new();
+    set_group_title_plain(fsg, "Semantic Local File Search & Smart AI Clipboard (with Offline OCR)");
+    GtkWidget *fs_row = adw_entry_row_new();
+    set_row_title_plain(fs_row, "Find files by content or topic (e.g. invoice, database, contract)");
+    GtkWidget *fs_btns = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_set_valign(fs_btns, GTK_ALIGN_CENTER);
+    GtkWidget *fs_btn = gtk_button_new_with_label("Search Files");
+    g_signal_connect(fs_btn, "clicked", G_CALLBACK(on_semantic_search), ui);
+    g_signal_connect(fs_row, "entry-activated", G_CALLBACK(on_semantic_search), ui);
+    GtkWidget *org_btn = gtk_button_new_with_label("Organize Downloads");
+    g_signal_connect(org_btn, "clicked", G_CALLBACK(on_organize_downloads), ui);
+    GtkWidget *clip_btn = gtk_button_new_with_label("Analyze Clipboard");
+    g_signal_connect(clip_btn, "clicked", G_CALLBACK(on_analyze_clipboard), ui);
+    gtk_box_append(GTK_BOX(fs_btns), fs_btn);
+    gtk_box_append(GTK_BOX(fs_btns), org_btn);
+    gtk_box_append(GTK_BOX(fs_btns), clip_btn);
+    adw_entry_row_add_suffix(ADW_ENTRY_ROW(fs_row), fs_btns);
+    ui->search_entry = GTK_EDITABLE(fs_row);
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(fsg), fs_row);
+
+    GtkWidget *tools_out = gtk_label_new("Results from Smart Modes, Recall, File Search, and AI Clipboard appear here.");
+    gtk_label_set_xalign(GTK_LABEL(tools_out), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(tools_out), TRUE);
+    gtk_label_set_selectable(GTK_LABEL(tools_out), TRUE);
+    gtk_widget_set_margin_top(tools_out, 8);
+    ui->tools_out_label = GTK_LABEL(tools_out);
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(fsg), tools_out);
+    adw_preferences_page_add(ADW_PREFERENCES_PAGE(sp_page), ADW_PREFERENCES_GROUP(fsg));
+
+    adw_preferences_window_add(ADW_PREFERENCES_WINDOW(win), ADW_PREFERENCES_PAGE(sp_page));
+
     refresh_ollama_status(ui);
     ui->initializing = FALSE;
 
@@ -1003,6 +1352,267 @@ int gaza_run_popup_window(
     AdwApplication *app = adw_application_new("org.gazaos.AISuggestionPopup", G_APPLICATION_NON_UNIQUE);
     g_signal_connect(app, "activate", G_CALLBACK(activate_popup), &ctx);
     int status = g_application_run(G_APPLICATION(app), 0, NULL);
+    g_object_unref(app);
+    return status;
+}
+
+/* =========================================================================
+ * 4. ALWAYS-ON FLOATING AI HUD / ORB (Super+Space — Spotlight + Voice Orb)
+ * ========================================================================= */
+
+typedef struct {
+    GtkWindow *win;
+    GtkEntry *entry;
+    GtkWidget *run_btn;
+    GtkWidget *talk_btn;
+    GtkWidget *stop_btn;
+    GtkLabel *status_label;
+    GtkLabel *history_label;
+    gboolean busy;
+} HudUI;
+
+typedef struct {
+    HudUI *hud;
+    char *msg;
+    int done;
+} HudUpdate;
+
+static void hud_refresh_history(HudUI *hud) {
+    if (!hud || !hud->history_label) return;
+    char *hist = gaza_get_chat_history();
+    gtk_label_set_text(hud->history_label, hist);
+    gaza_free_string(hist);
+}
+
+static gboolean hud_apply_update(gpointer data) {
+    HudUpdate *u = (HudUpdate *)data;
+    if (u->hud && u->hud->status_label) {
+        gtk_label_set_text(u->hud->status_label, u->msg);
+        if (u->done == 1) {
+            u->hud->busy = FALSE;
+            gtk_widget_set_sensitive(u->hud->run_btn, TRUE);
+            gtk_widget_set_sensitive(u->hud->talk_btn, TRUE);
+            gtk_widget_set_sensitive(u->hud->stop_btn, FALSE);
+            hud_refresh_history(u->hud);
+        } else if (u->done == 2) {
+            hud_refresh_history(u->hud);
+        }
+    }
+    g_free(u->msg);
+    g_free(u);
+    return G_SOURCE_REMOVE;
+}
+
+static void hud_progress_cb(const char *msg, int done, void *user_data) {
+    HudUpdate *u = g_new0(HudUpdate, 1);
+    u->hud = (HudUI *)user_data;
+    u->msg = g_strdup(msg ? msg : "");
+    u->done = done;
+    g_idle_add(hud_apply_update, u);
+}
+
+static void on_hud_run(GtkWidget *w, gpointer data) {
+    (void)w;
+    HudUI *hud = (HudUI *)data;
+    const char *raw = gtk_editable_get_text(GTK_EDITABLE(hud->entry));
+    if (!raw || !raw[0]) return;
+    char *copy = g_strdup(raw);
+    gtk_editable_set_text(GTK_EDITABLE(hud->entry), "");
+    hud->busy = TRUE;
+    gtk_widget_set_sensitive(hud->run_btn, FALSE);
+    gtk_widget_set_sensitive(hud->talk_btn, FALSE);
+    gtk_widget_set_sensitive(hud->stop_btn, TRUE);
+    gtk_label_set_text(hud->status_label, "Working (Text-to-Text)...");
+    gaza_run_agent_async(copy, hud_progress_cb, hud);
+    g_free(copy);
+}
+
+static void on_hud_talk(GtkWidget *w, gpointer data) {
+    (void)w;
+    HudUI *hud = (HudUI *)data;
+    hud->busy = TRUE;
+    gtk_widget_set_sensitive(hud->run_btn, FALSE);
+    gtk_widget_set_sensitive(hud->talk_btn, FALSE);
+    gtk_widget_set_sensitive(hud->stop_btn, TRUE);
+    gtk_label_set_text(hud->status_label, "Listening... speak now (Speech-to-Speech active)");
+    gaza_start_voice_chat_async(hud_progress_cb, hud);
+}
+
+static void on_hud_stop(GtkWidget *w, gpointer data) {
+    (void)w;
+    HudUI *hud = (HudUI *)data;
+    gaza_stop_agent();
+    gtk_label_set_text(hud->status_label, "Stopping...");
+}
+
+static void on_hud_chip(GtkWidget *btn, gpointer data) {
+    HudUI *hud = (HudUI *)data;
+    const char *kind = (const char *)g_object_get_data(G_OBJECT(btn), "hud-chip");
+    if (!kind) return;
+    char *out = NULL;
+    if (strcmp(kind, "coding") == 0) {
+        out = gaza_activate_smart_mode("coding");
+    } else if (strcmp(kind, "subtitles") == 0) {
+        out = gaza_toggle_live_subtitles("ar");
+    } else if (strcmp(kind, "translate") == 0) {
+        gtk_label_set_text(hud->status_label, "Translating live screen...");
+        gaza_translate_screen_async(hud_progress_cb, hud);
+        return;
+    } else if (strcmp(kind, "doctor") == 0) {
+        out = gaza_run_os_doctor();
+    } else if (strcmp(kind, "clipboard") == 0) {
+        out = gaza_analyze_clipboard();
+    } else if (strcmp(kind, "privacy") == 0) {
+        int cur = gaza_get_privacy_shield();
+        out = gaza_set_privacy_shield(cur ? 0 : 1);
+    }
+    if (out) {
+        gtk_label_set_text(hud->status_label, out);
+        gaza_free_string(out);
+    }
+}
+
+static gboolean on_hud_key(GtkEventControllerKey *ctrl, guint keyval, guint keycode, GdkModifierType state, gpointer data) {
+    (void)ctrl; (void)keycode; (void)state;
+    HudUI *hud = (HudUI *)data;
+    if (keyval == GDK_KEY_Escape) {
+        if (hud->busy) {
+            gaza_stop_agent();
+            gtk_label_set_text(hud->status_label, "Stopped.");
+        } else {
+            gtk_window_close(hud->win);
+        }
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static void on_hud_close_btn(GtkWidget *w, gpointer data) {
+    (void)w;
+    HudUI *hud = (HudUI *)data;
+    gaza_stop_agent();
+    gtk_window_close(hud->win);
+}
+
+static void activate_hud(GtkApplication *app, gpointer user_data) {
+    (void)user_data;
+    HudUI *hud = g_new0(HudUI, 1);
+
+    GtkWidget *win = adw_application_window_new(app);
+    gtk_window_set_title(GTK_WINDOW(win), "Gaza AI HUD");
+    gtk_window_set_default_size(GTK_WINDOW(win), 680, 320);
+    gtk_window_set_resizable(GTK_WINDOW(win), TRUE);
+    hud->win = GTK_WINDOW(win);
+
+    GtkEventController *key_ctrl = gtk_event_controller_key_new();
+    g_signal_connect(key_ctrl, "key-pressed", G_CALLBACK(on_hud_key), hud);
+    gtk_widget_add_controller(win, key_ctrl);
+
+    GtkWidget *root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_set_margin_top(root, 14);
+    gtk_widget_set_margin_bottom(root, 14);
+    gtk_widget_set_margin_start(root, 16);
+    gtk_widget_set_margin_end(root, 16);
+
+    /* Top bar: GazaOS Logo + Title + Open Settings + Close */
+    GtkWidget *hdr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    GtkWidget *ico = gtk_image_new_from_icon_name("gazaos-logo");
+    gtk_image_set_pixel_size(GTK_IMAGE(ico), 28);
+    GtkWidget *ttl = gtk_label_new("Gaza AI — Live OS Assistant");
+    gtk_widget_add_css_class(ttl, "title-4");
+    gtk_widget_set_hexpand(ttl, TRUE);
+    gtk_label_set_xalign(GTK_LABEL(ttl), 0.0f);
+    GtkWidget *cfg_btn = gtk_button_new_with_label("Settings");
+    gtk_widget_add_css_class(cfg_btn, "flat");
+    g_signal_connect(cfg_btn, "clicked", G_CALLBACK(on_spawn_btn), (gpointer)"/usr/local/bin/gaza-ai-settings");
+    GtkWidget *cls_btn = gtk_button_new_with_label("Esc");
+    gtk_widget_add_css_class(cls_btn, "flat");
+    g_signal_connect(cls_btn, "clicked", G_CALLBACK(on_hud_close_btn), hud);
+    gtk_box_append(GTK_BOX(hdr), ico);
+    gtk_box_append(GTK_BOX(hdr), ttl);
+    gtk_box_append(GTK_BOX(hdr), cfg_btn);
+    gtk_box_append(GTK_BOX(hdr), cls_btn);
+    gtk_box_append(GTK_BOX(root), hdr);
+
+    /* Main Spotlight Command Entry + Run (Text->Text) + Talk (Speech->Speech) + Stop */
+    GtkWidget *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget *entry = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "Ask Gaza AI anything (Enter = Text→Text) or click Talk (Speech→Speech)...");
+    gtk_widget_set_hexpand(entry, TRUE);
+    g_signal_connect(entry, "activate", G_CALLBACK(on_hud_run), hud);
+    hud->entry = GTK_ENTRY(entry);
+
+    GtkWidget *run_btn = gtk_button_new_with_label("Run");
+    gtk_widget_add_css_class(run_btn, "suggested-action");
+    g_signal_connect(run_btn, "clicked", G_CALLBACK(on_hud_run), hud);
+    hud->run_btn = run_btn;
+
+    GtkWidget *talk_btn = gtk_button_new_with_label("Talk");
+    g_signal_connect(talk_btn, "clicked", G_CALLBACK(on_hud_talk), hud);
+    hud->talk_btn = talk_btn;
+
+    GtkWidget *stop_btn = gtk_button_new_with_label("Stop");
+    gtk_widget_add_css_class(stop_btn, "destructive-action");
+    gtk_widget_set_sensitive(stop_btn, FALSE);
+    g_signal_connect(stop_btn, "clicked", G_CALLBACK(on_hud_stop), hud);
+    hud->stop_btn = stop_btn;
+
+    gtk_box_append(GTK_BOX(bar), entry);
+    gtk_box_append(GTK_BOX(bar), run_btn);
+    gtk_box_append(GTK_BOX(bar), talk_btn);
+    gtk_box_append(GTK_BOX(bar), stop_btn);
+    gtk_box_append(GTK_BOX(root), bar);
+
+    /* Quick OS Superpower Chips */
+    GtkWidget *chips = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    const char *c_ids[] = { "coding", "subtitles", "translate", "doctor", "clipboard", "privacy", NULL };
+    const char *c_lbl[] = { "Coding Mode", "Live Subtitles", "Translate Screen", "OS Doctor", "Clipboard AI", "Privacy Shield", NULL };
+    for (int i = 0; c_ids[i] != NULL; i++) {
+        GtkWidget *cb = gtk_button_new_with_label(c_lbl[i]);
+        gtk_widget_add_css_class(cb, "pill");
+        g_object_set_data(G_OBJECT(cb), "hud-chip", (gpointer)c_ids[i]);
+        g_signal_connect(cb, "clicked", G_CALLBACK(on_hud_chip), hud);
+        gtk_box_append(GTK_BOX(chips), cb);
+    }
+    gtk_box_append(GTK_BOX(root), chips);
+
+    /* Live Status Line */
+    GtkWidget *st_lbl = gtk_label_new("Ready. Press Enter to chat, click Talk for Speech-to-Speech, or Esc to close.");
+    gtk_label_set_xalign(GTK_LABEL(st_lbl), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(st_lbl), TRUE);
+    gtk_widget_add_css_class(st_lbl, "caption");
+    gtk_widget_add_css_class(st_lbl, "dim-label");
+    hud->status_label = GTK_LABEL(st_lbl);
+    gtk_box_append(GTK_BOX(root), st_lbl);
+
+    /* Compact Scrollable Conversation Card */
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_vexpand(scroll, TRUE);
+    gtk_widget_add_css_class(scroll, "card");
+    GtkWidget *hist = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(hist), 0.0f);
+    gtk_label_set_yalign(GTK_LABEL(hist), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(hist), TRUE);
+    gtk_label_set_selectable(GTK_LABEL(hist), TRUE);
+    gtk_widget_set_margin_top(hist, 8);
+    gtk_widget_set_margin_bottom(hist, 8);
+    gtk_widget_set_margin_start(hist, 10);
+    gtk_widget_set_margin_end(hist, 10);
+    hud->history_label = GTK_LABEL(hist);
+    hud_refresh_history(hud);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), hist);
+    gtk_box_append(GTK_BOX(root), scroll);
+
+    adw_application_window_set_content(ADW_APPLICATION_WINDOW(win), root);
+    gtk_window_present(GTK_WINDOW(win));
+    gtk_widget_grab_focus(entry);
+}
+
+int gaza_run_hud_window(int argc, char **argv) {
+    AdwApplication *app = adw_application_new("org.gazaos.AIHud", G_APPLICATION_DEFAULT_FLAGS);
+    g_signal_connect(app, "activate", G_CALLBACK(activate_hud), NULL);
+    int status = g_application_run(G_APPLICATION(app), argc, argv);
     g_object_unref(app);
     return status;
 }

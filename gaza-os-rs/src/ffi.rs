@@ -451,3 +451,166 @@ pub unsafe extern "C" fn gaza_handle_popup_outcome(
         ctrl.execute(action, &params, true);
     }
 }
+
+// =========================================================================
+// GAZAOS EXCLUSIVE OS SUPERPOWERS FFI (Settings Tab + Floating HUD)
+// =========================================================================
+
+#[no_mangle]
+pub unsafe extern "C" fn gaza_activate_smart_mode(mode: *const c_char) -> *mut c_char {
+    let m = from_c_str(mode);
+    let mut cfg = GazaAIConfig::load(None);
+    let mem = MemoryStore::new(None);
+    let msg = crate::features::activate_smart_mode(&m, &mut cfg, None, Some(&mem), false);
+    to_c_string(&msg)
+}
+
+#[no_mangle]
+pub extern "C" fn gaza_run_os_doctor() -> *mut c_char {
+    let report = crate::features::run_os_doctor();
+    to_c_string(&report.summary_text)
+}
+
+#[no_mangle]
+pub extern "C" fn gaza_auto_heal() -> *mut c_char {
+    let msg = crate::features::auto_heal_system(false);
+    to_c_string(&msg)
+}
+
+#[no_mangle]
+pub extern "C" fn gaza_get_privacy_shield() -> c_int {
+    if GazaAIConfig::load(None).privacy_shield_active { 1 } else { 0 }
+}
+
+#[no_mangle]
+pub extern "C" fn gaza_set_privacy_shield(enable: c_int) -> *mut c_char {
+    let mut cfg = GazaAIConfig::load(None);
+    let msg = crate::features::set_privacy_shield(enable != 0, &mut cfg, None, false);
+    to_c_string(&msg)
+}
+
+#[no_mangle]
+pub extern "C" fn gaza_is_subtitles_running() -> c_int {
+    if crate::features::is_live_subtitles_running() { 1 } else { 0 }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn gaza_toggle_live_subtitles(lang: *const c_char) -> *mut c_char {
+    let l = from_c_str(lang);
+    let opt = if l.trim().is_empty() { None } else { Some(l.trim()) };
+    if let Some(code) = opt {
+        let mut cfg = GazaAIConfig::load(None);
+        cfg.live_subtitles_target_lang = code.to_lowercase();
+        let _ = cfg.save(None);
+    }
+    let msg = crate::features::toggle_live_subtitles(opt);
+    to_c_string(&msg)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn gaza_translate_screen_async(
+    cb: Option<AgentCallback>,
+    user_data: *mut c_void,
+) {
+    let ud_addr = user_data as usize;
+    thread::spawn(move || {
+        emit_cb(cb, "Capturing live screen & translating...", 0, ud_addr);
+        let cfg = GazaAIConfig::load(None);
+        let msg = crate::features::translate_screen_now(&cfg, None);
+        emit_cb(cb, &format!("[translate] {msg}"), 1, ud_addr);
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn gaza_is_teaching_skill() -> c_int {
+    if crate::features::is_teaching_skill() { 1 } else { 0 }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn gaza_teach_skill_toggle(name: *const c_char) -> *mut c_char {
+    let mem = MemoryStore::new(None);
+    let msg = if crate::features::is_teaching_skill() {
+        crate::features::stop_teach_skill(&mem)
+    } else {
+        let n = from_c_str(name);
+        crate::features::start_teach_skill(&n)
+    };
+    to_c_string(&msg)
+}
+
+#[no_mangle]
+pub extern "C" fn gaza_list_skills() -> *mut c_char {
+    let mem = MemoryStore::new(None);
+    to_c_string(&crate::features::list_skills_summary(&mem))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn gaza_run_skill_async(
+    name: *const c_char,
+    cb: Option<AgentCallback>,
+    user_data: *mut c_void,
+) {
+    let skill_name = from_c_str(name);
+    let ud_addr = user_data as usize;
+    thread::spawn(move || {
+        let cfg = GazaAIConfig::load(None);
+        let mem = MemoryStore::new(None);
+        let (_, msg) = crate::features::run_learned_skill(&skill_name, &cfg, &mem, false, |s| {
+            emit_cb(cb, s, 0, ud_addr);
+        });
+        emit_cb(cb, &format!("[skill] {msg}"), 1, ud_addr);
+    });
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn gaza_semantic_search(query: *const c_char) -> *mut c_char {
+    let q = from_c_str(query);
+    let mem = MemoryStore::new(None);
+    let hits = crate::features::search_files_semantic(&q, None, &mem);
+    if hits.is_empty() {
+        return to_c_string(&format!("No local files matched '{q}'."));
+    }
+    let out = hits
+        .into_iter()
+        .map(|f| format!("• [{}] {} — {}", f.category, f.filename, f.path))
+        .collect::<Vec<_>>()
+        .join("\n");
+    to_c_string(&out)
+}
+
+#[no_mangle]
+pub extern "C" fn gaza_organize_downloads() -> *mut c_char {
+    to_c_string(&crate::features::organize_downloads(None, false))
+}
+
+#[no_mangle]
+pub extern "C" fn gaza_analyze_clipboard() -> *mut c_char {
+    let cfg = GazaAIConfig::load(None);
+    let mem = MemoryStore::new(None);
+    to_c_string(&crate::features::analyze_clipboard(&cfg, &mem, None))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn gaza_query_recall(query: *const c_char) -> *mut c_char {
+    let q = from_c_str(query);
+    let mem = MemoryStore::new(None);
+    to_c_string(&crate::features::query_recall(&q, &mem))
+}
+
+#[no_mangle]
+pub extern "C" fn gaza_clear_recall() {
+    MemoryStore::new(None).clear_recall();
+}
+
+#[no_mangle]
+pub extern "C" fn gaza_get_recall_enabled() -> c_int {
+    if GazaAIConfig::load(None).recall_enabled { 1 } else { 0 }
+}
+
+#[no_mangle]
+pub extern "C" fn gaza_set_recall_enabled(enabled: c_int) {
+    let mut cfg = GazaAIConfig::load(None);
+    cfg.recall_enabled = enabled != 0;
+    let _ = cfg.save(None);
+}
+

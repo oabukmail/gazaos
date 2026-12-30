@@ -65,6 +65,17 @@ Direct OS, Terminal, Files & Web Research Tools:
 - "set_brightness":    {"level": 70} or {"mode": "up|down"}
 - "remember_fact":     {"fact": "..."}
 - "recall_facts":      {"query": "..."}
+- "smart_mode":        {"mode": "coding|design|study|focus|normal"}
+- "os_doctor":         {"heal": false}  (set heal=true to auto-repair system issues)
+- "privacy_shield":    {"enable": true} (1-click 100% offline local Ollama + mic mute)
+- "live_subtitles":    {"state": "start|stop|toggle", "lang": "ar"}
+- "translate_screen":  {"lang": "ar"}
+- "teach_skill":       {"mode": "start|stop", "name": "daily setup"}
+- "run_skill":         {"name": "daily setup"}
+- "semantic_search":   {"query": "invoice or database code"}
+- "organize_downloads": {}
+- "analyze_clipboard": {}
+- "query_recall":      {"query": "terminal error or website"}
 
 Completion (MUST call when the user's goal is achieved or to answer conversationally):
 - "done": {"summary": "<clear friendly answer in the user's language explaining what you did or verified>"}
@@ -292,6 +303,11 @@ pub fn is_fast_direct_intent(utterance: &str) -> Option<ParsedIntent> {
             | "set_silence_timeout"
             | "set_language"
             | "set_provider"
+            | "smart_mode"
+            | "privacy_shield"
+            | "os_doctor"
+            | "live_subtitles"
+            | "organize_downloads"
     ) {
         Some(intent)
     } else {

@@ -4,6 +4,7 @@ pub mod agent;
 pub mod brain;
 pub mod config;
 pub mod daemon;
+pub mod features;
 pub mod ffi;
 pub mod input;
 pub mod json;
