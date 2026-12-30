@@ -39,10 +39,14 @@ pub struct GazaAIConfig {
     pub gemini_api_url: String,
     pub gemini_model: String,
     pub gemini_api_key: String,
+    // Google Gemini 3.8 Neural TTS (132 languages, GA Sept 2026: gemini-3.8-flash-lite-tts / gemini-3.8-flash-tts)
+    pub gemini_tts_model: String,
+    pub gemini_tts_voice: String,
 
-    // OpenAI API (default gpt-6.2-sol; supports gpt-6.3-astra, gpt-6.1-terra)
+    // OpenAI API (default gpt-6.2-sol; supports gpt-6.3-astra, gpt-6.1-terra; STT: gpt-transcribe)
     pub openai_api_url: String,
     pub openai_model: String,
+    pub openai_stt_model: String,
     pub openai_api_key: String,
 
     // Local Offline Ollama (default gemma4:e4b — 140+ languages; supports gemma4:12b, qwen4:35b-a3b)
@@ -99,9 +103,12 @@ impl Default for GazaAIConfig {
             gemini_api_url: "https://generativelanguage.googleapis.com/v1beta/openai".into(),
             gemini_model: "gemini-helium".into(),
             gemini_api_key: String::new(),
+            gemini_tts_model: "gemini-3.8-flash-lite-tts".into(),
+            gemini_tts_voice: "Kore".into(),
 
             openai_api_url: "https://api.openai.com/v1".into(),
             openai_model: "gpt-6.2-sol".into(),
+            openai_stt_model: "gpt-transcribe".into(),
             openai_api_key: String::new(),
 
             ollama_url: "http://127.0.0.1:11434".into(),
@@ -252,11 +259,26 @@ impl GazaAIConfig {
         if let Some(s) = val.get("gemini_api_key").and_then(Value::as_str) {
             cfg.gemini_api_key = s.to_string();
         }
+        if let Some(s) = val.get("gemini_tts_model").and_then(Value::as_str) {
+            if !s.trim().is_empty() {
+                cfg.gemini_tts_model = s.trim().to_string();
+            }
+        }
+        if let Some(s) = val.get("gemini_tts_voice").and_then(Value::as_str) {
+            if !s.trim().is_empty() {
+                cfg.gemini_tts_voice = s.trim().to_string();
+            }
+        }
         if let Some(s) = val.get("openai_api_url").and_then(Value::as_str) {
             cfg.openai_api_url = s.to_string();
         }
         if let Some(s) = val.get("openai_model").and_then(Value::as_str) {
             cfg.openai_model = s.to_string();
+        }
+        if let Some(s) = val.get("openai_stt_model").and_then(Value::as_str) {
+            if !s.trim().is_empty() {
+                cfg.openai_stt_model = s.trim().to_string();
+            }
         }
         if let Some(s) = val.get("openai_api_key").and_then(Value::as_str) {
             cfg.openai_api_key = s.to_string();
@@ -356,8 +378,11 @@ impl GazaAIConfig {
             ("gemini_api_url", Value::String(self.gemini_api_url.clone())),
             ("gemini_model", Value::String(self.gemini_model.clone())),
             ("gemini_api_key", Value::String(self.gemini_api_key.clone())),
+            ("gemini_tts_model", Value::String(self.gemini_tts_model.clone())),
+            ("gemini_tts_voice", Value::String(self.gemini_tts_voice.clone())),
             ("openai_api_url", Value::String(self.openai_api_url.clone())),
             ("openai_model", Value::String(self.openai_model.clone())),
+            ("openai_stt_model", Value::String(self.openai_stt_model.clone())),
             ("openai_api_key", Value::String(self.openai_api_key.clone())),
             ("ollama_url", Value::String(self.ollama_url.clone())),
             ("ollama_model", Value::String(self.ollama_model.clone())),

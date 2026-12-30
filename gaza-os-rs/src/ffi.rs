@@ -7,6 +7,7 @@ use std::fs;
 use std::os::raw::{c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 use crate::agent::AgentExecutor;
@@ -15,6 +16,9 @@ use crate::json::{self, Value};
 use crate::memory::MemoryStore;
 use crate::os_controller::OSController;
 use crate::vision::{check_ollama_status, launch_ollama_installer, request_agent_stop};
+use crate::voice::{normalize_speech, InteractionMode, SpeechEngine};
+
+static VOICE_CHAT_STOP: AtomicBool = AtomicBool::new(false);
 
 fn to_c_string(s: &str) -> *mut c_char {
     CString::new(s.replace('\0', " "))
@@ -157,8 +161,8 @@ pub unsafe extern "C" fn gaza_save_settings(
 
 pub type AgentCallback = extern "C" fn(msg: *const c_char, done: c_int, user_data: *mut c_void);
 
-/// Run any user command or multi-step autonomous live-vision task asynchronously on a worker thread,
-/// streaming live step updates back to GTK4 without blocking the UI!
+/// Run a typed user command or multi-step autonomous live-vision task asynchronously on a worker thread.
+/// Strict Text-to-Text: typed input NEVER triggers spoken TTS output.
 #[no_mangle]
 pub unsafe extern "C" fn gaza_run_agent_async(
     text: *const c_char,
@@ -187,8 +191,112 @@ pub unsafe extern "C" fn gaza_run_agent_async(
     });
 }
 
+fn emit_cb(cb: Option<AgentCallback>, msg: &str, done: c_int, ud_addr: usize) {
+    if let Some(f) = cb {
+        let c_msg = to_c_string(msg);
+        f(c_msg, done, ud_addr as *mut c_void);
+        unsafe { gaza_free_string(c_msg) };
+    }
+}
+
+fn is_voice_stop_phrase(text: &str) -> bool {
+    let norm = normalize_speech(text);
+    matches!(
+        norm.as_str(),
+        "goodbye"
+            | "bye"
+            | "bye gaza"
+            | "stop listening"
+            | "go to sleep"
+            | "end conversation"
+            | "مع السلامه"
+            | "توقف عن الاستماع"
+            | "كفي"
+    )
+}
+
+/// Start an interactive Speech-to-Speech voice conversation directly from the Gaza AI Settings console:
+/// records via mic with VAD -> transcribes (Whisper / Gemini / OpenAI gpt-transcribe) -> executes with
+/// full conversational memory & live screen control -> responds in speech (Gemini 3.8 Neural TTS / espeak-ng).
+/// Stays in continuous conversation until silent for `conversation_silence_timeout_seconds`, goodbye, or Stop.
+#[no_mangle]
+pub unsafe extern "C" fn gaza_start_voice_chat_async(
+    cb: Option<AgentCallback>,
+    user_data: *mut c_void,
+) {
+    VOICE_CHAT_STOP.store(false, Ordering::Relaxed);
+    let ud_addr = user_data as usize;
+    thread::spawn(move || {
+        let mut turns = 0usize;
+        while !VOICE_CHAT_STOP.load(Ordering::Relaxed) {
+            let cfg = GazaAIConfig::load(None);
+            let speech = SpeechEngine::new(cfg.clone());
+            let wait_sec = cfg.conversation_silence_timeout_seconds.clamp(3, 60);
+            emit_cb(
+                cb,
+                &format!("Listening... speak now (Speech-to-Speech, {wait_sec}s timeout)"),
+                0,
+                ud_addr,
+            );
+            let heard = speech.listen_utterance_vad(wait_sec, 12, || {
+                VOICE_CHAT_STOP.load(Ordering::Relaxed)
+            });
+            if VOICE_CHAT_STOP.load(Ordering::Relaxed) {
+                emit_cb(cb, "Voice chat stopped.", 1, ud_addr);
+                return;
+            }
+            if heard.trim().is_empty() {
+                let end_msg = if turns == 0 {
+                    "No speech detected. Check your microphone input or configure Gemini/OpenAI API key or local Whisper."
+                        .to_string()
+                } else {
+                    format!(
+                        "Voice chat paused after {wait_sec}s of silence. Click Talk anytime to continue."
+                    )
+                };
+                emit_cb(cb, &end_msg, 1, ud_addr);
+                return;
+            }
+
+            if is_voice_stop_phrase(&heard) {
+                let bye = "Ending voice conversation. Click Talk or say Hey Gaza anytime.";
+                emit_cb(cb, bye, 0, ud_addr);
+                speech.speak_for_mode(bye, InteractionMode::Speech);
+                emit_cb(cb, bye, 1, ud_addr);
+                return;
+            }
+
+            turns += 1;
+            emit_cb(cb, &format!("Heard: \"{heard}\" — working..."), 0, ud_addr);
+            let mem = MemoryStore::new(None);
+            let mut exec = AgentExecutor::new(cfg.clone(), mem, false);
+            let res = exec.execute_request(&heard, |step| {
+                emit_cb(cb, step, 0, ud_addr);
+            });
+
+            if VOICE_CHAT_STOP.load(Ordering::Relaxed) {
+                emit_cb(cb, "Voice chat stopped.", 1, ud_addr);
+                return;
+            }
+
+            // done=2 tells GTK4 to refresh Conversation History live while keeping Talk active
+            let speaking_status = format!("[voice] {} (Speaking...)", res.message);
+            emit_cb(cb, &speaking_status, 2, ud_addr);
+            speech.speak_for_mode(&res.message, InteractionMode::Speech);
+
+            if !cfg.continuous_conversation || VOICE_CHAT_STOP.load(Ordering::Relaxed) {
+                let final_str = format!("[voice] {}", res.message);
+                emit_cb(cb, &final_str, 1, ud_addr);
+                return;
+            }
+        }
+        emit_cb(cb, "Voice chat stopped.", 1, ud_addr);
+    });
+}
+
 #[no_mangle]
 pub extern "C" fn gaza_stop_agent() {
+    VOICE_CHAT_STOP.store(true, Ordering::Relaxed);
     request_agent_stop();
 }
 

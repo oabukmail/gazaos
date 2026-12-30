@@ -542,3 +542,68 @@ fn test_multimodal_vision_payloads_human_input_and_agent_routing() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_speech_to_speech_and_text_to_text_modality_pipeline() {
+    use gaza_ai::vision::base64_encode;
+    use gaza_ai::voice::{
+        base64_decode, ensure_wav_bytes, pcm16_to_wav, sanitize_for_speech, wav_has_speech,
+        InteractionMode, SpeechEngine,
+    };
+
+    let cfg = GazaAIConfig::default();
+    assert_eq!(cfg.gemini_tts_model, "gemini-3.8-flash-lite-tts");
+    assert_eq!(cfg.gemini_tts_voice, "Kore");
+    assert_eq!(cfg.openai_stt_model, "gpt-transcribe");
+
+    let speech = SpeechEngine::new(cfg);
+
+    // Strict modality matching: Speech -> Speech, Text -> Text (never speaks!)
+    assert!(speech.should_speak(InteractionMode::Speech));
+    assert!(!speech.should_speak(InteractionMode::Text));
+    assert!(!speech.speak_for_mode("Hello world", InteractionMode::Text));
+
+    // Sanitizer strips internal action logs & markdown before speaking
+    let clean = sanitize_for_speech("**Done!** Created `Test1` [Actions: run_shell -> ok]");
+    assert_eq!(clean, "Done! Created Test1");
+
+    // PCM RMS VAD gate: silent WAV returns false, active speech tone returns true
+    let silent_pcm = vec![0u8; 3200];
+    let silent_wav = pcm16_to_wav(&silent_pcm, 16_000, 1);
+    assert!(!wav_has_speech(&silent_wav));
+
+    let mut loud_pcm = Vec::with_capacity(3200);
+    for i in 0..1600 {
+        let s: i16 = if i % 2 == 0 { 12000 } else { -12000 };
+        loud_pcm.extend_from_slice(&s.to_le_bytes());
+    }
+    let loud_wav = pcm16_to_wav(&loud_pcm, 16_000, 1);
+    assert!(wav_has_speech(&loud_wav));
+
+    // Gemini 3.8 Flash-Lite TTS payload & WAV decoder (both native RIFF WAV and raw audio/l16 PCM)
+    let tts_payload = speech.build_gemini_tts_payload("مرحبا بك في نظام غزة").to_json_string();
+    assert!(tts_payload.contains("\"AUDIO\""));
+    assert!(tts_payload.contains("\"voiceName\":\"Kore\""));
+
+    let b64_wav = base64_encode(&loud_wav);
+    assert_eq!(base64_decode(&b64_wav).as_deref(), Some(loud_wav.as_slice()));
+    let mock_wav_resp = format!(
+        r#"{{"candidates":[{{"content":{{"parts":[{{"inlineData":{{"mimeType":"audio/wav","data":"{b64_wav}"}}}}]}}}}]}}"#
+    );
+    let decoded_wav = speech
+        .parse_gemini_tts_audio(&mock_wav_resp)
+        .expect("Gemini WAV TTS response should decode");
+    // Must preserve native RIFF header without double-wrapping
+    assert_eq!(decoded_wav, loud_wav);
+
+    let wrapped_pcm = ensure_wav_bytes(&loud_pcm, "audio/l16;rate=24000;channels=1");
+    assert_eq!(&wrapped_pcm[0..4], b"RIFF");
+    assert_eq!(&wrapped_pcm[8..12], b"WAVE");
+    assert_eq!(wrapped_pcm.len(), 44 + loud_pcm.len());
+
+    // Gemini native audio STT payload carries base64 audio/wav inlineData
+    let stt_payload = speech.build_gemini_stt_payload(&loud_wav).to_json_string();
+    assert!(stt_payload.contains("\"mimeType\":\"audio/wav\""));
+    assert!(stt_payload.contains("\"inlineData\""));
+}
+

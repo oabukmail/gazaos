@@ -14,7 +14,7 @@ use crate::config::GazaAIConfig;
 use crate::memory::{now_unix_sec, MemoryStore};
 use crate::os_controller::{ActionResult, OSController, PendingAction};
 use crate::proactive::ProactiveEngine;
-use crate::voice::{normalize_speech, HotwordDetector, SpeechEngine};
+use crate::voice::{normalize_speech, HotwordDetector, InteractionMode, SpeechEngine};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConversationState {
@@ -304,10 +304,27 @@ impl GazaAIDaemon {
         }
     }
 
+    /// Execute an utterance with strict modality matching:
+    /// - `InteractionMode::Speech`: speaks the reply aloud (Speech-to-Speech).
+    /// - `InteractionMode::Text`: silent text reply ONLY (Text-to-Text).
+    pub fn handle_utterance_for_mode(
+        &mut self,
+        command_text: &str,
+        confirmed: bool,
+        mode: InteractionMode,
+    ) -> ActionResult {
+        let res = self.handle_utterance(command_text, confirmed);
+        self.speech.speak_for_mode(&res.message, mode);
+        res
+    }
+
     pub fn process_transcript(&mut self, transcript: &str) -> Option<ActionResult> {
         let res = self.process_audio_chunk(transcript, now_unix_sec());
         if let Some(ref r) = res {
-            self.speech.speak(&r.message);
+            self.speech.speak_for_mode(&r.message, InteractionMode::Speech);
+            if self.conversation_state == ConversationState::Active {
+                self.last_activity_ts = Some(now_unix_sec());
+            }
         }
         res
     }
@@ -368,15 +385,20 @@ impl GazaAIDaemon {
                 thread::sleep(Duration::from_secs(2));
                 continue;
             }
-            let chunk_sec = if self.conversation_state == ConversationState::Active {
-                2
+            let transcript = if self.conversation_state == ConversationState::Active {
+                // In active Speech-to-Speech conversation, capture full sentences using VAD silence-end detection
+                self.speech.listen_utterance_vad(2, 12, || false)
             } else {
-                self.config.listen_chunk_seconds
+                self.speech.listen_once(Some(self.config.listen_chunk_seconds))
             };
-            let transcript = self.speech.listen_once(Some(chunk_sec));
             let now = now_unix_sec();
             if let Some(res) = self.process_audio_chunk(&transcript, now) {
-                self.speech.speak(&res.message);
+                // Strict Speech-to-Speech: spoken input always responds in speech (blocking so mic hears no echo!)
+                self.speech.speak_for_mode(&res.message, InteractionMode::Speech);
+                // Start counting the silence timeout AFTER Gaza AI finishes speaking
+                if self.conversation_state == ConversationState::Active {
+                    self.last_activity_ts = Some(now_unix_sec());
+                }
             } else {
                 thread::sleep(Duration::from_millis(200));
             }

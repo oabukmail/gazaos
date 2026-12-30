@@ -33,6 +33,7 @@ extern char *gaza_save_settings(
     int learning_enabled,
     int suggestions_enabled);
 extern void gaza_run_agent_async(const char *text, GazaAgentCallback cb, void *user_data);
+extern void gaza_start_voice_chat_async(GazaAgentCallback cb, void *user_data);
 extern void gaza_stop_agent(void);
 extern void gaza_clear_chat(void);
 extern char *gaza_get_chat_history(void);
@@ -200,6 +201,7 @@ typedef struct {
     AdwActionRow *ollama_status_row;
     GtkEditable *cmd_entry;
     GtkWidget *run_btn;
+    GtkWidget *talk_btn;
     GtkWidget *stop_btn;
     AdwActionRow *cmd_result_row;
     GtkLabel *chat_history_label;
@@ -305,9 +307,14 @@ static gboolean apply_agent_ui_update(gpointer data) {
     AgentUiUpdate *upd = (AgentUiUpdate *)data;
     if (upd->ui && upd->ui->cmd_result_row) {
         set_row_subtitle_plain(upd->ui->cmd_result_row, upd->msg);
-        if (upd->done) {
+        if (upd->done == 1) {
             gtk_widget_set_sensitive(upd->ui->run_btn, TRUE);
+            if (upd->ui->talk_btn) gtk_widget_set_sensitive(upd->ui->talk_btn, TRUE);
             gtk_widget_set_sensitive(upd->ui->stop_btn, FALSE);
+            refresh_chat_history(upd->ui);
+            refresh_knowledge_label(upd->ui);
+        } else if (upd->done == 2) {
+            /* Mid-conversation Speech-to-Speech turn completed: refresh log live */
             refresh_chat_history(upd->ui);
             refresh_knowledge_label(upd->ui);
         }
@@ -336,17 +343,29 @@ static void on_run_cmd(GtkWidget *widget, gpointer user_data) {
     /* Persist latest edits before executing so newly entered API keys or model selections apply immediately */
     save_all_settings(ui, FALSE);
     gtk_widget_set_sensitive(ui->run_btn, FALSE);
+    if (ui->talk_btn) gtk_widget_set_sensitive(ui->talk_btn, FALSE);
     gtk_widget_set_sensitive(ui->stop_btn, TRUE);
-    set_row_subtitle_plain(ui->cmd_result_row, "Gaza AI is working...");
+    set_row_subtitle_plain(ui->cmd_result_row, "Gaza AI is working (Text-to-Text)...");
     gaza_run_agent_async(text_copy, on_agent_progress_cb, ui);
     g_free(text_copy);
+}
+
+static void on_start_voice_chat(GtkWidget *btn, gpointer user_data) {
+    (void)btn;
+    SettingsUI *ui = (SettingsUI *)user_data;
+    save_all_settings(ui, FALSE);
+    gtk_widget_set_sensitive(ui->run_btn, FALSE);
+    if (ui->talk_btn) gtk_widget_set_sensitive(ui->talk_btn, FALSE);
+    gtk_widget_set_sensitive(ui->stop_btn, TRUE);
+    set_row_subtitle_plain(ui->cmd_result_row, "Listening... speak now (Speech-to-Speech active)");
+    gaza_start_voice_chat_async(on_agent_progress_cb, ui);
 }
 
 static void on_stop_agent(GtkWidget *btn, gpointer user_data) {
     (void)btn;
     SettingsUI *ui = (SettingsUI *)user_data;
     gaza_stop_agent();
-    show_plain_toast(ui->win, "Stopping Gaza AI live agent...");
+    show_plain_toast(ui->win, "Stopping Gaza AI...");
 }
 
 static void on_clear_chat(GtkWidget *btn, gpointer user_data) {
@@ -439,7 +458,10 @@ static void activate_settings(GtkApplication *app, gpointer user_data) {
     adw_preferences_group_add(ADW_PREFERENCES_GROUP(vg), cu_row);
 
     GtkWidget *tts_row = adw_switch_row_new();
-    set_row_title_plain(tts_row, "Spoken Voice Feedback (TTS)");
+    set_row_title_plain(tts_row, "Spoken Replies for Voice Input (Speech → Speech)");
+    set_row_subtitle_plain(
+        ADW_ACTION_ROW(tts_row),
+        "Voice input responds in natural speech (Gemini 3.8 Neural TTS / offline eSpeak); typed text stays text");
     adw_switch_row_set_active(ADW_SWITCH_ROW(tts_row), str_eq(v_tts, "1"));
     ui->tts_enabled = ADW_SWITCH_ROW(tts_row);
     adw_preferences_group_add(ADW_PREFERENCES_GROUP(vg), tts_row);
@@ -451,10 +473,10 @@ static void activate_settings(GtkApplication *app, gpointer user_data) {
     set_group_title_plain(tg, "Gaza AI Conversational & Live Control Console");
     set_group_desc_plain(
         tg,
-        "Try multi-turn: \"create a folder named Test1\" → \"rename that folder to Test5\" • Or autonomous: \"search for google chrome and install it\" • \"open blender and create a 3D house\"");
+        "Type + Run = Text-to-Text • Click Talk (or say \"Hey Gaza\") = Speech-to-Speech • Multi-turn & live screen control enabled");
 
     GtkWidget *cmd_row = adw_entry_row_new();
-    set_row_title_plain(cmd_row, "Ask Gaza AI (any language — remembers conversation)");
+    set_row_title_plain(cmd_row, "Type to chat (Text → Text) or click Talk (Speech → Speech)");
     GtkWidget *cmd_btns = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     gtk_widget_set_valign(cmd_btns, GTK_ALIGN_CENTER);
 
@@ -464,6 +486,11 @@ static void activate_settings(GtkApplication *app, gpointer user_data) {
     g_signal_connect(cmd_row, "entry-activated", G_CALLBACK(on_run_cmd), ui);
     ui->run_btn = run_btn;
 
+    GtkWidget *talk_btn = gtk_button_new_with_label("Talk");
+    gtk_widget_set_tooltip_text(talk_btn, "Start Speech-to-Speech voice conversation (responds in speech)");
+    g_signal_connect(talk_btn, "clicked", G_CALLBACK(on_start_voice_chat), ui);
+    ui->talk_btn = talk_btn;
+
     GtkWidget *stop_btn = gtk_button_new_with_label("Stop");
     gtk_widget_add_css_class(stop_btn, "destructive-action");
     gtk_widget_set_sensitive(stop_btn, FALSE);
@@ -471,6 +498,7 @@ static void activate_settings(GtkApplication *app, gpointer user_data) {
     ui->stop_btn = stop_btn;
 
     gtk_box_append(GTK_BOX(cmd_btns), run_btn);
+    gtk_box_append(GTK_BOX(cmd_btns), talk_btn);
     gtk_box_append(GTK_BOX(cmd_btns), stop_btn);
     adw_entry_row_add_suffix(ADW_ENTRY_ROW(cmd_row), cmd_btns);
     ui->cmd_entry = GTK_EDITABLE(cmd_row);

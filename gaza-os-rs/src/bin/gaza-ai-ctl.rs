@@ -46,6 +46,7 @@ fn main() -> ExitCode {
 
     match cmd {
         "ask" => {
+            // Strict Text-to-Text: typed CLI input never triggers spoken TTS output.
             let mut parts = Vec::new();
             for a in &args[1..] {
                 if a != "--yes" && a != "-y" {
@@ -75,23 +76,28 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         "listen" => {
-            // Starts an active continuous conversation immediately (no hotword needed for first turn)
+            // Strict Speech-to-Speech: spoken input always responds in speech (neural Gemini 3.8 TTS / offline espeak-ng)
             // and stays active until silent for conversation_silence_timeout_seconds (default 10s).
+            use gaza_ai::voice::InteractionMode;
             let mut daemon = GazaAIDaemon::new(None, None, false);
             daemon.conversation_state = ConversationState::Active;
             daemon.last_activity_ts = Some(now_unix_sec());
-            daemon.speech.speak("Listening.");
+            daemon.speech.speak_for_mode("Listening.", InteractionMode::Speech);
+            daemon.last_activity_ts = Some(now_unix_sec());
             println!(
-                "Continuous conversation active (language: {}, silence timeout: {}s)...",
+                "Continuous Speech-to-Speech active (language: {}, silence timeout: {}s)...",
                 daemon.config.speech_language, daemon.config.conversation_silence_timeout_seconds
             );
             while daemon.conversation_state == ConversationState::Active {
-                let heard = daemon.speech.listen_once(Some(2));
+                let heard = daemon.speech.listen_utterance_vad(2, 12, || false);
                 let now = now_unix_sec();
                 if let Some(res) = daemon.process_audio_chunk(&heard, now) {
-                    println!("You: {heard}");
+                    println!("You (voice): {heard}");
                     println!("Gaza AI: {}", res.message);
-                    daemon.speech.speak(&res.message);
+                    daemon.speech.speak_for_mode(&res.message, InteractionMode::Speech);
+                    if daemon.conversation_state == ConversationState::Active {
+                        daemon.last_activity_ts = Some(now_unix_sec());
+                    }
                 }
             }
             println!("Conversation ended (silence timeout or goodbye).");
