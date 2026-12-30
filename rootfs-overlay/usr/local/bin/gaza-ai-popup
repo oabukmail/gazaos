@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Gaza AI Suggestion Popup — Clean, non-intrusive GTK4/Libadwaita popup card."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, "/usr/lib/gaza-ai")
+
+from gaza_ai.config import GazaAIConfig
+from gaza_ai.memory import MemoryStore
+from gaza_ai.os_controller import OSController
+
+try:
+    import gi
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Adw", "1")
+    from gi.repository import Adw, GLib, Gtk
+except Exception as exc:
+    print(f"gaza-ai-popup requires GTK4 + Libadwaita: {exc}", file=sys.stderr)
+    sys.exit(1)
+
+
+class SuggestionPopupWindow(Adw.ApplicationWindow):
+    def __init__(self, app: Adw.Application, payload: dict) -> None:
+        super().__init__(application=app, title="Gaza AI Suggestion")
+        self.payload = payload
+        self.set_default_size(400, 175)
+        self.set_resizable(False)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=16, margin_bottom=16, margin_start=18, margin_end=18)
+
+        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        icon = Gtk.Image.new_from_icon_name("gazaos-logo")
+        icon.set_pixel_size(32)
+        header.append(icon)
+
+        title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        badge = Gtk.Label(label="Gaza AI Suggestion", xalign=0)
+        badge.add_css_class("caption")
+        badge.add_css_class("dim-label")
+        title = Gtk.Label(label=str(payload.get("title", "Suggestion")), xalign=0)
+        title.add_css_class("title-4")
+        title_box.append(badge)
+        title_box.append(title)
+        header.append(title_box)
+        box.append(header)
+
+        body = Gtk.Label(label=str(payload.get("body", "")), xalign=0, wrap=True)
+        body.set_max_width_chars(46)
+        box.append(body)
+
+        btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, halign=Gtk.Align.END, margin_top=6)
+
+        mute_btn = Gtk.Button(label="Don't Ask Again")
+        mute_btn.add_css_class("flat")
+        mute_btn.connect("clicked", lambda *_: self._handle("muted"))
+
+        dismiss_btn = Gtk.Button(label="Not Now")
+        dismiss_btn.connect("clicked", lambda *_: self._handle("dismissed"))
+
+        accept_btn = Gtk.Button(label=str(payload.get("accept_label", "Yes, Do It")))
+        accept_btn.add_css_class("suggested-action")
+        accept_btn.connect("clicked", lambda *_: self._handle("accepted"))
+
+        btn_row.append(mute_btn)
+        btn_row.append(dismiss_btn)
+        btn_row.append(accept_btn)
+        box.append(btn_row)
+
+        self.set_content(box)
+        # Auto-dismiss politely after 18 seconds if ignored
+        GLib.timeout_add_seconds(18, self._auto_close)
+
+    def _auto_close(self) -> bool:
+        self.close()
+        return False
+
+    def _handle(self, outcome: str) -> None:
+        cfg = GazaAIConfig.load()
+        mem = MemoryStore()
+        rule_id = str(self.payload.get("rule_id", ""))
+        if rule_id:
+            mem.record_suggestion_feedback(rule_id, outcome)
+        if outcome == "accepted":
+            ctrl = OSController(cfg, memory=mem)
+            ctrl.execute(str(self.payload.get("action", "reply")), dict(self.payload.get("params", {})), confirmed=True)
+        self.close()
+
+
+class SuggestionPopupApp(Adw.Application):
+    def __init__(self, payload: dict) -> None:
+        super().__init__(application_id="org.gazaos.AISuggestionPopup")
+        self.payload = payload
+
+    def do_activate(self) -> None:
+        win = SuggestionPopupWindow(self, self.payload)
+        win.present()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Display a Gaza AI proactive suggestion popup.")
+    parser.add_argument("--payload", required=True, help="JSON suggestion payload")
+    args = parser.parse_args()
+    payload = json.loads(args.payload)
+    app = SuggestionPopupApp(payload)
+    return app.run(None)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

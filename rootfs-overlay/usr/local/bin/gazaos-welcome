@@ -105,6 +105,16 @@ class GazaOSWelcomeWindow(Adw.ApplicationWindow):
         # Quick actions
         actions_group = Adw.PreferencesGroup(title="Explore & Get Started")
 
+        ai_row = Adw.ActionRow(
+            title="Gaza AI Voice Assistant ('Hey Gaza')",
+            subtitle="Control the full OS by voice, customize your wake word, and manage learned habits & popups.",
+        )
+        ai_btn = Gtk.Button(label="Open Gaza AI", valign=Gtk.Align.CENTER)
+        ai_btn.add_css_class("suggested-action")
+        ai_btn.connect("clicked", lambda *_: run_detached(["/usr/local/bin/gaza-ai-settings"]))
+        ai_row.add_suffix(ai_btn)
+        actions_group.add(ai_row)
+
         sw_row = Adw.ActionRow(
             title="Software Center (Flathub Enabled)",
             subtitle="Browse and install thousands of verified desktop apps via Flatpak & APT.",

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Gaza AI Assistant
+GenericName=Voice AI Control Center
+Comment=Configure 'Hey Gaza' voice control, custom hotword, AI engine, learned habits, and suggestion popups
+Exec=/usr/local/bin/gaza-ai-settings
+Icon=gazaos-logo
+Terminal=false
+Categories=System;Settings;Utility;
+Keywords=ai;voice;assistant;gaza;hotword;suggestions;
+StartupNotify=true

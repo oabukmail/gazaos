@@ -6,6 +6,7 @@ A clean, modern, **Ubuntu 26.04 LTS (`resolute` / Resolute Raccoon)** desktop op
 
 ## Key Features
 
+- **Gaza AI Voice OS Control (`"Hey Gaza"`)** — Always-on local voice assistant (`gaza-ai.service`, `Super+Space` push-to-talk) with a customizable wake hotword (default `"hey gaza"`, changeable by voice or in **Gaza AI Assistant** settings), full OS control (apps, audio, media, brightness, light/dark themes, Wi-Fi/Bluetooth, files, web search, power & shell commands with safety confirmations), pluggable AI brain (**local Ollama**, **Gemini/OpenAI-compatible API**, or **offline built-in engine**), local SQLite **behavior & habit learning**, and non-intrusive **proactive suggestion popups** (`Yes / Not Now / Don't Ask Again`).
 - **Ubuntu 26.04 LTS (Resolute Raccoon) Base** — Linux kernel 7.0, modern hardware firmware, Rust-hardened system utilities, and standard security support through 2031.
 - **Refined GNOME 50 Desktop (Wayland-Native)** — Ships GNOME 50 with Ubuntu 26.04's modern GTK4/Libadwaita core apps (`ptyxis` terminal, `loupe` image viewer, `papers` document viewer), adaptive Day & Night wallpapers, `Yaru-sage` emerald/olive accent, floating bottom dock, and Inter & JetBrains Mono typography.
 - **Flatpak + Flathub Pre-Enabled (No Snap)** — `snapd` is APT-pinned to `-10`; Firefox is installed natively from Mozilla's official APT repository; GNOME Software ships with the Flatpak plugin and Flathub pre-configured.

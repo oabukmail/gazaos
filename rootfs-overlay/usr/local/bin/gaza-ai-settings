@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""Gaza AI Control Center — GTK4 / Libadwaita GUI to configure hotword, AI engine, knowledge, and popups."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+sys.path.insert(0, "/usr/lib/gaza-ai")
+
+from gaza_ai.brain import GazaAIBrain
+from gaza_ai.config import GazaAIConfig
+from gaza_ai.memory import MemoryStore
+from gaza_ai.os_controller import OSController
+
+try:
+    import gi
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Adw", "1")
+    from gi.repository import Adw, Gio, Gtk
+except Exception as exc:
+    print(f"gaza-ai-settings requires GTK4 + Libadwaita: {exc}", file=sys.stderr)
+    sys.exit(1)
+
+
+class GazaAISettingsWindow(Adw.ApplicationWindow):
+    def __init__(self, app: Adw.Application) -> None:
+        super().__init__(application=app, title="Gaza AI — Voice & Intelligence")
+        self.set_default_size(720, 680)
+        self.cfg = GazaAIConfig.load()
+        self.mem = MemoryStore()
+
+        toolbar = Adw.ToolbarView()
+        toolbar.add_top_bar(Adw.HeaderBar())
+
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        clamp = Adw.Clamp(maximum_size=640, margin_top=20, margin_bottom=24, margin_start=20, margin_end=20)
+        root_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=20)
+
+        # 1. Voice & Hotword Section
+        voice_group = Adw.PreferencesGroup(
+            title="Voice Control & Hotword",
+            description="Say your wake phrase anytime (default: 'hey gaza') or press Super+Space to control GazaOS.",
+        )
+
+        self.voice_switch = Adw.SwitchRow(
+            title="Enable Always-On Voice Assistant",
+            subtitle="Runs gaza-ai.service locally in the background",
+            active=self.cfg.voice_enabled,
+        )
+        self.voice_switch.connect("notify::active", self._on_save)
+        voice_group.add(self.voice_switch)
+
+        self.tts_switch = Adw.SwitchRow(
+            title="Spoken Voice Feedback (TTS)",
+            subtitle="Speak confirmations and responses aloud",
+            active=self.cfg.tts_enabled,
+        )
+        self.tts_switch.connect("notify::active", self._on_save)
+        voice_group.add(self.tts_switch)
+
+        self.hotword_row = Adw.EntryRow(title="Wake Hotword (e.g. 'hey gaza', 'hey olive')")
+        self.hotword_row.set_text(self.cfg.hotword)
+        save_hw_btn = Gtk.Button(label="Apply", valign=Gtk.Align.CENTER)
+        save_hw_btn.add_css_class("suggested-action")
+        save_hw_btn.connect("clicked", self._on_apply_hotword)
+        self.hotword_row.add_suffix(save_hw_btn)
+        voice_group.add(self.hotword_row)
+        root_box.append(voice_group)
+
+        # 2. Live Command Test Bar
+        cmd_group = Adw.PreferencesGroup(
+            title="Try Gaza AI Now",
+            description="Type any natural-language OS command (e.g. 'open firefox', 'dark mode', 'remember my project is ~/dev').",
+        )
+        self.cmd_entry = Adw.EntryRow(title="Ask Gaza AI")
+        run_btn = Gtk.Button(label="Run", valign=Gtk.Align.CENTER)
+        run_btn.connect("clicked", self._on_run_command)
+        self.cmd_entry.add_suffix(run_btn)
+        cmd_group.add(self.cmd_entry)
+
+        self.cmd_output_row = Adw.ActionRow(title="Response", subtitle="Ready.")
+        cmd_group.add(self.cmd_output_row)
+        root_box.append(cmd_group)
+
+        # 3. AI Reasoning Backend
+        brain_group = Adw.PreferencesGroup(
+            title="AI Brain Backend",
+            description="Use offline Ollama, an OpenAI/Gemini-compatible API, or the built-in zero-dependency engine.",
+        )
+        self.provider_row = Adw.ComboRow(title="AI Provider")
+        providers = ["auto", "ollama", "openai_compat", "builtin"]
+        self.provider_row.set_model(Gtk.StringList.new(providers))
+        self.provider_row.set_selected(providers.index(self.cfg.ai_provider) if self.cfg.ai_provider in providers else 0)
+        self.provider_row.connect("notify::selected", self._on_save)
+        brain_group.add(self.provider_row)
+
+        self.ollama_model_row = Adw.EntryRow(title="Local Ollama Model")
+        self.ollama_model_row.set_text(self.cfg.ollama_model)
+        brain_group.add(self.ollama_model_row)
+
+        self.api_base_row = Adw.EntryRow(title="Cloud API Base URL (OpenAI / Gemini compatible)")
+        self.api_base_row.set_text(self.cfg.api_base_url)
+        brain_group.add(self.api_base_row)
+
+        self.api_model_row = Adw.EntryRow(title="Cloud API Model")
+        self.api_model_row.set_text(self.cfg.api_model)
+        brain_group.add(self.api_model_row)
+
+        self.api_key_row = Adw.PasswordEntryRow(title="API Key (stored locally with chmod 600)")
+        self.api_key_row.set_text(self.cfg.api_key)
+        brain_group.add(self.api_key_row)
+
+        save_brain_btn = Gtk.Button(label="Save AI Settings", halign=Gtk.Align.END)
+        save_brain_btn.add_css_class("suggested-action")
+        save_brain_btn.connect("clicked", self._on_save)
+        brain_group.add(save_brain_btn)
+        root_box.append(brain_group)
+
+        # 4. Behavior Learning & Proactive Popups
+        learn_group = Adw.PreferencesGroup(
+            title="Behavior Learning & Proactive Popups",
+            description="Learns your habits locally in SQLite and offers helpful, non-intrusive suggestion popups.",
+        )
+        self.learn_switch = Adw.SwitchRow(
+            title="Learn Behavior & Build Personal Knowledge",
+            subtitle="All data stays 100% local on your machine (~/.local/share/gaza-ai/memory.db)",
+            active=self.cfg.learning_enabled,
+        )
+        self.learn_switch.connect("notify::active", self._on_save)
+        learn_group.add(self.learn_switch)
+
+        self.suggest_switch = Adw.SwitchRow(
+            title="Show Proactive Suggestion Popups",
+            subtitle="Displays simple popup cards with Yes / Not Now / Don't Ask Again",
+            active=self.cfg.suggestions_enabled,
+        )
+        self.suggest_switch.connect("notify::active", self._on_save)
+        learn_group.add(self.suggest_switch)
+
+        self.knowledge_group = Adw.PreferencesGroup(title="Learned Knowledge & Stored Facts")
+        self._refresh_knowledge_rows()
+
+        clear_btn = Gtk.Button(label="Clear All Learned Memory")
+        clear_btn.add_css_class("destructive-action")
+        clear_btn.connect("clicked", self._on_clear_memory)
+        learn_group.add(clear_btn)
+
+        root_box.append(learn_group)
+        root_box.append(self.knowledge_group)
+
+        clamp.set_child(root_box)
+        scroll.set_child(clamp)
+        toolbar.set_content(scroll)
+        self.set_content(toolbar)
+
+    def _refresh_knowledge_rows(self) -> None:
+        facts = self.mem.list_facts(limit=12)
+        if not facts:
+            self.knowledge_group.add(
+                Adw.ActionRow(
+                    title="No knowledge learned yet",
+                    subtitle="Use GazaOS normally or say 'Hey Gaza, remember ...' to build your personal knowledge.",
+                )
+            )
+            return
+        for f in facts:
+            row = Adw.ActionRow(title=str(f["value"]), subtitle=f"Source: {f['source']} • Key: {f['key']}")
+            self.knowledge_group.add(row)
+
+    def _on_apply_hotword(self, *_args) -> None:
+        try:
+            updated = self.cfg.set_hotword(self.hotword_row.get_text())
+            self.cmd_output_row.set_subtitle(f"Hotword changed to '{updated}'.")
+            subprocess.run(["systemctl", "--user", "reload-or-restart", "gaza-ai.service"], check=False)
+        except ValueError as exc:
+            self.cmd_output_row.set_subtitle(str(exc))
+
+    def _on_save(self, *_args) -> None:
+        providers = ["auto", "ollama", "openai_compat", "builtin"]
+        self.cfg.voice_enabled = self.voice_switch.get_active()
+        self.cfg.tts_enabled = self.tts_switch.get_active()
+        self.cfg.ai_provider = providers[self.provider_row.get_selected()]
+        self.cfg.ollama_model = self.ollama_model_row.get_text().strip() or "llama3.2:3b"
+        self.cfg.api_base_url = self.api_base_row.get_text().strip()
+        self.cfg.api_model = self.api_model_row.get_text().strip()
+        self.cfg.api_key = self.api_key_row.get_text().strip()
+        self.cfg.learning_enabled = self.learn_switch.get_active()
+        self.cfg.suggestions_enabled = self.suggest_switch.get_active()
+        self.cfg.save()
+        subprocess.run(["systemctl", "--user", "reload-or-restart", "gaza-ai.service"], check=False)
+
+    def _on_run_command(self, *_args) -> None:
+        text = self.cmd_entry.get_text().strip()
+        if not text:
+            return
+        brain = GazaAIBrain(self.cfg, memory=self.mem)
+        ctrl = OSController(self.cfg, memory=self.mem)
+        intent = brain.parse(text)
+        res = ctrl.execute(intent.action, intent.params)
+        self.cmd_output_row.set_subtitle(f"[{intent.action}] {res.message}")
+
+    def _on_clear_memory(self, *_args) -> None:
+        self.mem.clear_all()
+        self.cmd_output_row.set_subtitle("Cleared all learned behavior and personal knowledge.")
+
+
+class GazaAISettingsApp(Adw.Application):
+    def __init__(self) -> None:
+        super().__init__(application_id="org.gazaos.AISettings", flags=Gio.ApplicationFlags.FLAGS_NONE)
+
+    def do_activate(self) -> None:
+        win = self.props.active_window or GazaAISettingsWindow(self)
+        win.present()
+
+
+def main() -> int:
+    return GazaAISettingsApp().run(None)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

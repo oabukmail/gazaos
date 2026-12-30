@@ -36,7 +36,7 @@ jobs:
       - name: Run GazaOS validation suite
         run: |
           ./scripts/validate.sh
-          shellcheck -e SC1091 scripts/build-iso.sh scripts/chroot-setup.sh scripts/create-bootable-iso.sh scripts/test-qemu.sh scripts/validate.sh rootfs-overlay/usr/local/bin/gazaos-firstboot rootfs-overlay/usr/local/bin/gazaos-install
+          shellcheck -e SC1091 scripts/build-iso.sh scripts/chroot-setup.sh scripts/create-bootable-iso.sh scripts/test-qemu.sh scripts/validate.sh rootfs-overlay/usr/local/bin/gazaos-firstboot rootfs-overlay/usr/local/bin/gazaos-install rootfs-overlay/usr/local/bin/gaza-ai-daemon
 
   build-iso:
     name: Build Bootable GazaOS 26.04 LTS ISO

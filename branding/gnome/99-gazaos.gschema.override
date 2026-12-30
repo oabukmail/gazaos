@@ -31,7 +31,15 @@ natural-scroll=true
 
 [org.gnome.shell]
 enabled-extensions=['ubuntu-dock@ubuntu.com', 'ubuntu-appindicators@ubuntu.com']
-favorite-apps=['firefox.desktop', 'org.gnome.Nautilus.desktop', 'org.gnome.Software.desktop', 'code.desktop', 'libreoffice-writer.desktop', 'vlc.desktop', 'org.gnome.Ptyxis.desktop', 'org.gnome.Settings.desktop']
+favorite-apps=['gaza-ai-settings.desktop', 'firefox.desktop', 'org.gnome.Nautilus.desktop', 'org.gnome.Software.desktop', 'code.desktop', 'libreoffice-writer.desktop', 'vlc.desktop', 'org.gnome.Ptyxis.desktop', 'org.gnome.Settings.desktop']
+
+[org.gnome.settings-daemon.plugins.media-keys]
+custom-keybindings=['/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/gaza-ai/']
+
+[org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/gaza-ai/]
+name='Gaza AI Push-to-Talk'
+command='/usr/local/bin/gaza-ai-ctl listen'
+binding='<Super>space'
 
 [org.gnome.shell.extensions.dash-to-dock]
 dock-position='BOTTOM'

@@ -1,0 +1,13 @@
+# GazaOS AI Voice Control, Offline Speech, Media & Proactive Popup Stack
+python3-venv
+python3-pip
+python3-numpy
+sqlite3
+pipewire-bin
+alsa-utils
+ffmpeg
+espeak-ng
+speech-dispatcher
+playerctl
+brightnessctl
+libnotify-bin

@@ -20,7 +20,7 @@ if ! python3 -c "import yaml" 2>/dev/null && /usr/bin/python3 -c "import yaml" 2
     PY_BIN="/usr/bin/python3"
 fi
 
-echo "[1/7] Checking shell script syntax (bash -n)..."
+echo "[1/8] Checking shell script syntax (bash -n)..."
 for shfile in \
     "${ROOT_DIR}/scripts/build-iso.sh" \
     "${ROOT_DIR}/scripts/chroot-setup.sh" \
@@ -29,6 +29,7 @@ for shfile in \
     "${ROOT_DIR}/scripts/validate.sh" \
     "${ROOT_DIR}/rootfs-overlay/usr/local/bin/gazaos-firstboot" \
     "${ROOT_DIR}/rootfs-overlay/usr/local/bin/gazaos-install" \
+    "${ROOT_DIR}/rootfs-overlay/usr/local/bin/gaza-ai-daemon" \
     "${ROOT_DIR}/config/os.conf"; do
     if bash -n "${shfile}"; then
         ok "bash -n: ${shfile#"${ROOT_DIR}"/}"
@@ -37,10 +38,15 @@ for shfile in \
     fi
 done
 
-echo "[2/7] Checking Python script syntax..."
+echo "[2/8] Checking Python script & Gaza AI package syntax..."
 for pyfile in \
     "${ROOT_DIR}/scripts/convert-assets.sh" \
-    "${ROOT_DIR}/rootfs-overlay/usr/local/bin/gazaos-welcome"; do
+    "${ROOT_DIR}/rootfs-overlay/usr/local/bin/gazaos-welcome" \
+    "${ROOT_DIR}/rootfs-overlay/usr/local/bin/gaza-ai-ctl" \
+    "${ROOT_DIR}/rootfs-overlay/usr/local/bin/gaza-ai-settings" \
+    "${ROOT_DIR}/rootfs-overlay/usr/local/bin/gaza-ai-popup" \
+    "${ROOT_DIR}/rootfs-overlay/usr/lib/gaza-ai/gaza_ai"/*.py \
+    "${ROOT_DIR}/tests/test_gaza_ai.py"; do
     if "${PY_BIN}" -m py_compile "${pyfile}"; then
         ok "py_compile: ${pyfile#"${ROOT_DIR}"/}"
     else
@@ -48,7 +54,7 @@ for pyfile in \
     fi
 done
 
-echo "[3/7] Validating Calamares YAML configs & module references..."
+echo "[3/8] Validating Calamares YAML configs & module references..."
 if "${PY_BIN}" - "${ROOT_DIR}" <<'PYEOF'
 import sys
 from pathlib import Path
@@ -98,7 +104,7 @@ else
     fail "YAML validation failed"
 fi
 
-echo "[4/7] Validating XML & SVG assets..."
+echo "[4/8] Validating XML & SVG assets..."
 if "${PY_BIN}" - "${ROOT_DIR}" <<'PYEOF'
 import sys
 import xml.etree.ElementTree as ET
@@ -116,7 +122,7 @@ else
     fail "XML/SVG parsing failed"
 fi
 
-echo "[5/7] Checking branding images & Plymouth/GRUB theme integrity..."
+echo "[5/8] Checking branding images, Plymouth/GRUB themes & Gaza AI service..."
 REQUIRED_ASSETS=(
     "branding/wallpapers/gazaos-day.jpg"
     "branding/wallpapers/gazaos-night.jpg"
@@ -134,6 +140,7 @@ REQUIRED_ASSETS=(
     "branding/gnome/99-gazaos.gschema.override"
     "branding/os-release"
     "branding/lsb-release"
+    "rootfs-overlay/etc/systemd/user/gaza-ai.service"
 )
 for asset in "${REQUIRED_ASSETS[@]}"; do
     if [[ -s "${ROOT_DIR}/${asset}" ]]; then
@@ -143,13 +150,13 @@ for asset in "${REQUIRED_ASSETS[@]}"; do
     fi
 done
 
-echo "[6/7] Checking anti-Snap pin & package lists..."
+echo "[6/8] Checking anti-Snap pin & package lists..."
 if grep -q "Pin-Priority: -10" "${ROOT_DIR}/config/apt/nosnap.pref"; then
     ok "Anti-Snap APT pin configured"
 else
     fail "Anti-Snap APT pin missing"
 fi
-for plist in base desktop-gnome apps installer; do
+for plist in base desktop-gnome apps ai-voice installer; do
     count=$(grep -Evc '^\s*(#|$)' "${ROOT_DIR}/config/packages/${plist}.list")
     if [[ "${count}" -gt 0 ]]; then
         ok "Package list ${plist}.list (${count} packages)"
@@ -158,7 +165,7 @@ for plist in base desktop-gnome apps installer; do
     fi
 done
 
-echo "[7/7] Checking .desktop files..."
+echo "[7/8] Checking .desktop files..."
 for dfile in "${ROOT_DIR}"/branding/gnome/*.desktop; do
     if grep -q '^\[Desktop Entry\]' "${dfile}" && grep -q '^Exec=' "${dfile}" && grep -q '^Name=' "${dfile}"; then
         ok "Desktop entry valid: ${dfile#"${ROOT_DIR}"/}"
@@ -166,6 +173,13 @@ for dfile in "${ROOT_DIR}"/branding/gnome/*.desktop; do
         fail "Invalid desktop entry: ${dfile#"${ROOT_DIR}"/}"
     fi
 done
+
+echo "[8/8] Running Gaza AI unit & integration tests..."
+if "${PY_BIN}" -m unittest discover -s "${ROOT_DIR}/tests" -v; then
+    ok "Gaza AI test suite passed"
+else
+    fail "Gaza AI test suite failed"
+fi
 
 echo ""
 echo "Validation summary: ${PASS} passed, ${FAIL} failed."
