@@ -21,7 +21,7 @@ fn print_usage() {
          \tgaza-ai-ctl set-hotword <new wake phrase>\n\
          \tgaza-ai-ctl set-silence-timeout <seconds>  (default: 10)\n\
          \tgaza-ai-ctl set-language <auto|ar|en|...>\n\
-         \tgaza-ai-ctl set-provider <auto|claude|ollama|openai_compat|builtin>\n\
+         \tgaza-ai-ctl set-provider <auto|claude|gemini|openai|ollama|builtin>\n\
          \tgaza-ai-ctl remember <fact>\n\
          \tgaza-ai-ctl knowledge\n\
          \tgaza-ai-ctl habits\n\
@@ -134,7 +134,7 @@ fn main() -> ExitCode {
         }
         "set-provider" => {
             let Some(prov) = args.get(1) else {
-                eprintln!("Specify one of: auto, claude, ollama, openai_compat, builtin");
+                eprintln!("Specify one of: auto, claude, gemini, openai, ollama, builtin");
                 return ExitCode::from(1);
             };
             let mut ctrl = OSController::new(cfg, Some(mem), None, false);
@@ -205,7 +205,7 @@ fn main() -> ExitCode {
         }
         "status" => {
             let out = json::obj(vec![
-                ("runtime", Value::String("rust-native".into())),
+                ("runtime", Value::String("rust-native-gtk4".into())),
                 ("hotword", Value::String(cfg.hotword.clone())),
                 ("continuous_conversation", Value::Bool(cfg.continuous_conversation)),
                 (
@@ -215,9 +215,20 @@ fn main() -> ExitCode {
                 ("speech_language", Value::String(cfg.speech_language.clone())),
                 ("ai_provider", Value::String(cfg.ai_provider.clone())),
                 ("claude_model", Value::String(cfg.claude_model.clone())),
+                ("claude_api_version", Value::String(cfg.claude_api_version.clone())),
                 (
                     "claude_configured",
                     Value::Bool(!cfg.effective_claude_key().is_empty()),
+                ),
+                ("gemini_model", Value::String(cfg.gemini_model.clone())),
+                (
+                    "gemini_configured",
+                    Value::Bool(!cfg.effective_gemini_key().is_empty()),
+                ),
+                ("openai_model", Value::String(cfg.openai_model.clone())),
+                (
+                    "openai_configured",
+                    Value::Bool(!cfg.effective_openai_key().is_empty()),
                 ),
                 ("ollama_model", Value::String(cfg.ollama_model.clone())),
                 ("voice_enabled", Value::Bool(cfg.voice_enabled)),

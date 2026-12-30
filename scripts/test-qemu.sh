@@ -49,11 +49,11 @@ else
     echo "Note: /dev/kvm unavailable; running with software TCG emulation."
 fi
 
-# Enable UEFI boot when OVMF firmware is present
+# Enable UEFI boot when OVMF firmware is present (4MB OVMF requires pflash in QEMU)
 for ovmf in /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd /usr/share/edk2/ovmf/OVMF_CODE.fd; do
     if [[ -f "${ovmf}" ]]; then
         echo "Using UEFI firmware: ${ovmf}"
-        QEMU_ARGS+=(-bios "${ovmf}")
+        QEMU_ARGS+=(-drive "if=pflash,format=raw,readonly=on,file=${ovmf}")
         break
     fi
 done

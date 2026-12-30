@@ -1,0 +1,262 @@
+//! C-ABI bridge allowing the native GTK4 / Libadwaita desktop UI to call directly into Rust gaza_ai.
+
+use std::collections::BTreeMap;
+use std::env;
+use std::ffi::{CStr, CString};
+use std::fs;
+use std::os::raw::{c_char, c_int};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use crate::brain::GazaAIBrain;
+use crate::config::GazaAIConfig;
+use crate::json::{self, Value};
+use crate::memory::MemoryStore;
+use crate::os_controller::OSController;
+
+fn to_c_string(s: &str) -> *mut c_char {
+    CString::new(s.replace('\0', " "))
+        .unwrap_or_else(|_| CString::new("").unwrap())
+        .into_raw()
+}
+
+unsafe fn from_c_str(ptr: *const c_char) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    CStr::from_ptr(ptr).to_string_lossy().into_owned()
+}
+
+fn welcome_marker() -> PathBuf {
+    PathBuf::from(env::var("HOME").unwrap_or_else(|_| "/tmp".into()))
+        .join(".config")
+        .join("gazaos")
+        .join("welcome-autostart-disabled")
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn gaza_free_string(ptr: *mut c_char) {
+    if !ptr.is_null() {
+        let _ = CString::from_raw(ptr);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn gaza_get_config_field(key: *const c_char) -> *mut c_char {
+    let k = unsafe { from_c_str(key) };
+    let cfg = GazaAIConfig::load(None);
+    let val = match k.as_str() {
+        "hotword" => cfg.hotword,
+        "speech_language" => cfg.speech_language,
+        "ai_provider" => cfg.ai_provider,
+        "claude_model" => cfg.claude_model,
+        "claude_api_key" => cfg.claude_api_key,
+        "gemini_model" => cfg.gemini_model,
+        "gemini_api_key" => cfg.gemini_api_key,
+        "openai_model" => cfg.openai_model,
+        "openai_api_key" => cfg.openai_api_key,
+        "ollama_model" => cfg.ollama_model,
+        "ollama_url" => cfg.ollama_url,
+        "silence_timeout" => cfg.conversation_silence_timeout_seconds.to_string(),
+        "voice_enabled" => if cfg.voice_enabled { "1" } else { "0" }.into(),
+        "continuous_conversation" => if cfg.continuous_conversation { "1" } else { "0" }.into(),
+        "tts_enabled" => if cfg.tts_enabled { "1" } else { "0" }.into(),
+        "learning_enabled" => if cfg.learning_enabled { "1" } else { "0" }.into(),
+        "suggestions_enabled" => if cfg.suggestions_enabled { "1" } else { "0" }.into(),
+        _ => String::new(),
+    };
+    to_c_string(&val)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn gaza_save_settings(
+    hotword: *const c_char,
+    silence_timeout: c_int,
+    speech_language: *const c_char,
+    ai_provider: *const c_char,
+    claude_model: *const c_char,
+    claude_api_key: *const c_char,
+    gemini_model: *const c_char,
+    gemini_api_key: *const c_char,
+    openai_model: *const c_char,
+    openai_api_key: *const c_char,
+    ollama_model: *const c_char,
+    ollama_url: *const c_char,
+    voice_enabled: c_int,
+    continuous_conversation: c_int,
+    tts_enabled: c_int,
+    learning_enabled: c_int,
+    suggestions_enabled: c_int,
+) -> *mut c_char {
+    let mut cfg = GazaAIConfig::load(None);
+    let hw = from_c_str(hotword);
+    if !hw.trim().is_empty() {
+        let _ = cfg.set_hotword(&hw, None);
+    }
+    let _ = cfg.set_silence_timeout(silence_timeout.clamp(2, 600) as u64, None);
+    let lang = from_c_str(speech_language);
+    if !lang.trim().is_empty() {
+        let _ = cfg.set_language(&lang, None);
+    }
+    let prov = from_c_str(ai_provider);
+    if !prov.trim().is_empty() {
+        cfg.ai_provider = prov.trim().to_lowercase();
+    }
+    let cm = from_c_str(claude_model);
+    if !cm.trim().is_empty() { cfg.claude_model = cm.trim().to_string(); }
+    cfg.claude_api_key = from_c_str(claude_api_key).trim().to_string();
+
+    let gm = from_c_str(gemini_model);
+    if !gm.trim().is_empty() { cfg.gemini_model = gm.trim().to_string(); }
+    cfg.gemini_api_key = from_c_str(gemini_api_key).trim().to_string();
+
+    let om = from_c_str(openai_model);
+    if !om.trim().is_empty() { cfg.openai_model = om.trim().to_string(); }
+    cfg.openai_api_key = from_c_str(openai_api_key).trim().to_string();
+
+    let ol_m = from_c_str(ollama_model);
+    if !ol_m.trim().is_empty() { cfg.ollama_model = ol_m.trim().to_string(); }
+    let ol_u = from_c_str(ollama_url);
+    if !ol_u.trim().is_empty() { cfg.ollama_url = ol_u.trim().to_string(); }
+
+    cfg.voice_enabled = voice_enabled != 0;
+    cfg.continuous_conversation = continuous_conversation != 0;
+    cfg.tts_enabled = tts_enabled != 0;
+    cfg.learning_enabled = learning_enabled != 0;
+    cfg.suggestions_enabled = suggestions_enabled != 0;
+
+    let msg = match cfg.save(None) {
+        Ok(_) => {
+            let _ = Command::new("systemctl")
+                .args(["--user", "reload-or-restart", "gaza-ai.service"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+            "Settings saved & Gaza AI daemon reloaded."
+        }
+        Err(_) => "Failed to write Gaza AI config file.",
+    };
+    to_c_string(msg)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn gaza_run_command(text: *const c_char) -> *mut c_char {
+    let utterance = from_c_str(text);
+    let cfg = GazaAIConfig::load(None);
+    let mem = MemoryStore::new(None);
+    let brain = GazaAIBrain::new(cfg.clone(), Some(mem.clone()));
+    let mut ctrl = OSController::new(cfg, Some(mem), None, false);
+    let intent = brain.parse(&utterance);
+    let res = ctrl.execute(&intent.action, &intent.params, false);
+    to_c_string(&format!("[{}] {}", res.action, res.message))
+}
+
+#[no_mangle]
+pub extern "C" fn gaza_get_knowledge_summary() -> *mut c_char {
+    let mem = MemoryStore::new(None);
+    let facts = mem.list_facts(15);
+    if facts.is_empty() {
+        return to_c_string(
+            "No knowledge learned yet.\nUse GazaOS normally or say \"Hey Gaza, remember ...\" to build your personal knowledge.",
+        );
+    }
+    let lines: Vec<String> = facts
+        .into_iter()
+        .map(|f| format!("• {} ({})", f.value, f.source))
+        .collect();
+    to_c_string(&lines.join("\n"))
+}
+
+#[no_mangle]
+pub extern "C" fn gaza_clear_memory() {
+    MemoryStore::new(None).clear_all();
+}
+
+#[no_mangle]
+pub extern "C" fn gaza_get_os_pretty_name() -> *mut c_char {
+    if let Ok(txt) = fs::read_to_string("/etc/os-release") {
+        for line in txt.lines() {
+            if let Some(rest) = line.strip_prefix("PRETTY_NAME=") {
+                return to_c_string(rest.trim().trim_matches('"'));
+            }
+        }
+    }
+    to_c_string("GazaOS 26.04 LTS (Olive)")
+}
+
+#[no_mangle]
+pub extern "C" fn gaza_is_live_session() -> c_int {
+    if Path::new("/cdrom/casper/filesystem.squashfs").exists()
+        || Path::new("/usr/bin/calamares").exists()
+    {
+        1
+    } else {
+        0
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn gaza_get_welcome_autostart() -> c_int {
+    if welcome_marker().exists() { 0 } else { 1 }
+}
+
+#[no_mangle]
+pub extern "C" fn gaza_set_welcome_autostart(enabled: c_int) {
+    let m = welcome_marker();
+    if enabled != 0 {
+        let _ = fs::remove_file(&m);
+    } else {
+        if let Some(p) = m.parent() {
+            let _ = fs::create_dir_all(p);
+        }
+        let _ = fs::write(&m, "disabled\n");
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn gaza_set_theme(dark: c_int) {
+    let mut ctrl = OSController::new(GazaAIConfig::load(None), None, None, false);
+    let mut p = BTreeMap::new();
+    p.insert(
+        "mode".into(),
+        Value::String(if dark != 0 { "dark" } else { "light" }.into()),
+    );
+    ctrl.execute("set_theme", &p, true);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn gaza_spawn_app(cmd: *const c_char) {
+    let bin = from_c_str(cmd);
+    if !bin.trim().is_empty() {
+        let _ = Command::new(bin.trim())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn gaza_handle_popup_outcome(
+    payload_json: *const c_char,
+    outcome: *const c_char,
+) {
+    let raw = from_c_str(payload_json);
+    let out = from_c_str(outcome);
+    let Ok(payload) = json::parse(&raw) else { return };
+    let rule_id = payload.get("rule_id").and_then(Value::as_str).unwrap_or("");
+    let mem = MemoryStore::new(None);
+    if !rule_id.is_empty() {
+        mem.record_suggestion_feedback(rule_id, &out, None);
+    }
+    if out == "accepted" {
+        let action = payload.get("action").and_then(Value::as_str).unwrap_or("reply");
+        let params = payload
+            .get("params")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        let cfg = GazaAIConfig::load(None);
+        let mut ctrl = OSController::new(cfg, Some(mem), None, false);
+        ctrl.execute(action, &params, true);
+    }
+}

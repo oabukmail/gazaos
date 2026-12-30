@@ -9,13 +9,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     debootstrap \
     dosfstools \
+    gcc \
     gnupg \
     grub-common \
     grub-efi-amd64-bin \
     grub-pc-bin \
     grub2-common \
+    libadwaita-1-dev \
+    libgtk-4-dev \
     librsvg2-bin \
     mtools \
+    pkg-config \
     python3 \
     python3-pil \
     python3-yaml \

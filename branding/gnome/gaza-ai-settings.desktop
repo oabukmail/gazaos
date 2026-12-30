@@ -1,12 +1,13 @@
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=Gaza AI Assistant
-GenericName=Voice AI Control Center
-Comment=Configure 'Hey Gaza' voice control, custom hotword, AI engine, learned habits, and suggestion popups
+Name=Gaza AI Settings
+GenericName=Voice AI System Settings
+Comment=Configure 'Hey Gaza' continuous multilingual voice control, Claude 5.6, Gemini 4, GPT-6.2, Ollama Gemma 4, learned habits, and suggestion popups
 Exec=/usr/local/bin/gaza-ai-settings
 Icon=gazaos-logo
 Terminal=false
-Categories=System;Settings;Utility;
-Keywords=ai;voice;assistant;gaza;hotword;suggestions;
+Categories=GNOME;GTK;Settings;DesktopSettings;System;
+Keywords=ai;voice;assistant;gaza;hotword;claude;gemini;openai;ollama;suggestions;settings;
 StartupNotify=true
+StartupWMClass=org.gazaos.AISettings

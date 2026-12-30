@@ -1,4 +1,4 @@
-//! Persistent GazaOS AI configuration (customizable hotword, continuous conversation timeout, all languages, Claude/Ollama/Gemini).
+//! Persistent GazaOS AI configuration — latest verified Dec 2026 models (Claude 5.6, Gemini 4 / Helium, OpenAI GPT-6.2, Ollama Gemma 4 / Qwen 4).
 
 use std::env;
 use std::fs;
@@ -18,30 +18,36 @@ pub struct GazaAIConfig {
     pub voice_enabled: bool,
     pub tts_enabled: bool,
     pub continuous_conversation: bool,
-    pub conversation_silence_timeout_seconds: u64, // Default: 10 seconds (user-configurable)
+    pub conversation_silence_timeout_seconds: u64,
     pub conversation_history_turns: usize,
-    pub speech_language: String, // "auto" (all languages auto-detect) or ISO-639-1 code ("ar", "en", "fr", ...)
+    pub speech_language: String, // "auto" (all languages) or ISO-639-1 code
     pub whisper_bin: String,
-    pub whisper_model_path: String, // Multilingual Whisper model (ggml-base.bin supports 99+ languages)
+    pub whisper_model_path: String,
     pub listen_chunk_seconds: u64,
     pub command_timeout_seconds: u64,
 
-    // AI Backend: "auto" | "claude" | "ollama" | "openai_compat" | "builtin"
+    // AI Backend: "auto" | "claude" | "gemini" | "openai" | "ollama" | "builtin"
     pub ai_provider: String,
 
-    // Anthropic Claude Messages API
+    // Anthropic Claude Messages API (API version 2026-10-21; default claude-sonnet-5-6)
     pub claude_api_url: String,
+    pub claude_api_version: String,
     pub claude_model: String,
     pub claude_api_key: String,
 
-    // Local Offline Ollama
+    // Google Gemini API (default gemini-helium; supports gemini-4-neon, gemini-4-carbon, gemini-3.5-flash-lite)
+    pub gemini_api_url: String,
+    pub gemini_model: String,
+    pub gemini_api_key: String,
+
+    // OpenAI API (default gpt-6.2-sol; supports gpt-6.3-astra, gpt-6.1-terra)
+    pub openai_api_url: String,
+    pub openai_model: String,
+    pub openai_api_key: String,
+
+    // Local Offline Ollama (default gemma4:e4b — 140+ languages; supports gemma4:12b, qwen4:35b-a3b)
     pub ollama_url: String,
     pub ollama_model: String,
-
-    // OpenAI / Gemini-compatible API
-    pub api_base_url: String,
-    pub api_model: String,
-    pub api_key: String,
 
     // Safety & execution
     pub allow_shell_commands: bool,
@@ -84,15 +90,20 @@ impl Default for GazaAIConfig {
             ai_provider: "auto".into(),
 
             claude_api_url: "https://api.anthropic.com/v1/messages".into(),
-            claude_model: "claude-sonnet-4-5".into(),
+            claude_api_version: "2026-10-21".into(),
+            claude_model: "claude-sonnet-5-6".into(),
             claude_api_key: String::new(),
 
-            ollama_url: "http://127.0.0.1:11434".into(),
-            ollama_model: "llama3.2:3b".into(),
+            gemini_api_url: "https://generativelanguage.googleapis.com/v1beta/openai".into(),
+            gemini_model: "gemini-helium".into(),
+            gemini_api_key: String::new(),
 
-            api_base_url: "https://generativelanguage.googleapis.com/v1beta/openai".into(),
-            api_model: "gemini-2.5-flash".into(),
-            api_key: String::new(),
+            openai_api_url: "https://api.openai.com/v1".into(),
+            openai_model: "gpt-6.2-sol".into(),
+            openai_api_key: String::new(),
+
+            ollama_url: "http://127.0.0.1:11434".into(),
+            ollama_model: "gemma4:e4b".into(),
 
             allow_shell_commands: true,
             confirm_destructive_actions: true,
@@ -214,26 +225,43 @@ impl GazaAIConfig {
         if let Some(s) = val.get("claude_api_url").and_then(Value::as_str) {
             cfg.claude_api_url = s.to_string();
         }
+        if let Some(s) = val.get("claude_api_version").and_then(Value::as_str) {
+            cfg.claude_api_version = s.to_string();
+        }
         if let Some(s) = val.get("claude_model").and_then(Value::as_str) {
-            cfg.claude_model = s.to_string();
+            // Auto-migrate retired claude-sonnet-4-5 to latest claude-sonnet-5-6
+            cfg.claude_model = if s == "claude-sonnet-4-5" {
+                "claude-sonnet-5-6".into()
+            } else {
+                s.to_string()
+            };
         }
         if let Some(s) = val.get("claude_api_key").and_then(Value::as_str) {
             cfg.claude_api_key = s.to_string();
+        }
+        if let Some(s) = val.get("gemini_api_url").and_then(Value::as_str) {
+            cfg.gemini_api_url = s.to_string();
+        }
+        if let Some(s) = val.get("gemini_model").and_then(Value::as_str) {
+            cfg.gemini_model = s.to_string();
+        }
+        if let Some(s) = val.get("gemini_api_key").and_then(Value::as_str) {
+            cfg.gemini_api_key = s.to_string();
+        }
+        if let Some(s) = val.get("openai_api_url").and_then(Value::as_str) {
+            cfg.openai_api_url = s.to_string();
+        }
+        if let Some(s) = val.get("openai_model").and_then(Value::as_str) {
+            cfg.openai_model = s.to_string();
+        }
+        if let Some(s) = val.get("openai_api_key").and_then(Value::as_str) {
+            cfg.openai_api_key = s.to_string();
         }
         if let Some(s) = val.get("ollama_url").and_then(Value::as_str) {
             cfg.ollama_url = s.to_string();
         }
         if let Some(s) = val.get("ollama_model").and_then(Value::as_str) {
             cfg.ollama_model = s.to_string();
-        }
-        if let Some(s) = val.get("api_base_url").and_then(Value::as_str) {
-            cfg.api_base_url = s.to_string();
-        }
-        if let Some(s) = val.get("api_model").and_then(Value::as_str) {
-            cfg.api_model = s.to_string();
-        }
-        if let Some(s) = val.get("api_key").and_then(Value::as_str) {
-            cfg.api_key = s.to_string();
         }
         if let Some(b) = val.get("allow_shell_commands").and_then(Value::as_bool) {
             cfg.allow_shell_commands = b;
@@ -309,13 +337,20 @@ impl GazaAIConfig {
             ),
             ("ai_provider", Value::String(self.ai_provider.clone())),
             ("claude_api_url", Value::String(self.claude_api_url.clone())),
+            (
+                "claude_api_version",
+                Value::String(self.claude_api_version.clone()),
+            ),
             ("claude_model", Value::String(self.claude_model.clone())),
             ("claude_api_key", Value::String(self.claude_api_key.clone())),
+            ("gemini_api_url", Value::String(self.gemini_api_url.clone())),
+            ("gemini_model", Value::String(self.gemini_model.clone())),
+            ("gemini_api_key", Value::String(self.gemini_api_key.clone())),
+            ("openai_api_url", Value::String(self.openai_api_url.clone())),
+            ("openai_model", Value::String(self.openai_model.clone())),
+            ("openai_api_key", Value::String(self.openai_api_key.clone())),
             ("ollama_url", Value::String(self.ollama_url.clone())),
             ("ollama_model", Value::String(self.ollama_model.clone())),
-            ("api_base_url", Value::String(self.api_base_url.clone())),
-            ("api_model", Value::String(self.api_model.clone())),
-            ("api_key", Value::String(self.api_key.clone())),
             ("allow_shell_commands", Value::Bool(self.allow_shell_commands)),
             (
                 "confirm_destructive_actions",
@@ -402,15 +437,23 @@ impl GazaAIConfig {
         env::var("ANTHROPIC_API_KEY").unwrap_or_default().trim().to_string()
     }
 
-    pub fn effective_openai_key(&self) -> String {
-        let k = self.api_key.trim();
+    pub fn effective_gemini_key(&self) -> String {
+        let k = self.gemini_api_key.trim();
         if !k.is_empty() {
             return k.to_string();
         }
-        env::var("GAZA_AI_API_KEY")
-            .or_else(|_| env::var("OPENAI_API_KEY"))
+        env::var("GEMINI_API_KEY")
+            .or_else(|_| env::var("GOOGLE_API_KEY"))
             .unwrap_or_default()
             .trim()
             .to_string()
+    }
+
+    pub fn effective_openai_key(&self) -> String {
+        let k = self.openai_api_key.trim();
+        if !k.is_empty() {
+            return k.to_string();
+        }
+        env::var("OPENAI_API_KEY").unwrap_or_default().trim().to_string()
     }
 }

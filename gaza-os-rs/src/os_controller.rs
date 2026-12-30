@@ -186,6 +186,7 @@ impl OSController {
             "open_url" => self.act_open_url(params),
             "find_file" => self.act_find_file(params),
             "system_status" => self.act_system_status(),
+            "tell_time" => self.act_tell_time(),
             "power_action" => self.act_power_action(params, confirmed),
             "change_hotword" => self.act_change_hotword(params),
             "set_silence_timeout" => self.act_set_silence_timeout(params),
@@ -249,6 +250,17 @@ impl OSController {
         }
     }
 
+    fn desktop_file_exists(&self, desktop_id: &str) -> bool {
+        let home = PathBuf::from(env::var("HOME").unwrap_or_default());
+        [
+            home.join(".local/share/applications").join(desktop_id),
+            PathBuf::from("/usr/share/applications").join(desktop_id),
+            PathBuf::from("/var/lib/flatpak/exports/share/applications").join(desktop_id),
+        ]
+        .iter()
+        .any(|p| p.is_file())
+    }
+
     fn act_open_app(&self, params: &BTreeMap<String, Value>) -> ActionResult {
         let app = params
             .get("app")
@@ -260,15 +272,17 @@ impl OSController {
             return self.err("open_app", "Which app should I open?");
         }
         if let Some((desktop_id, fallback_bin)) = app_alias(&app) {
-            if !self.dry_run && command_exists("gtk-launch") {
+            if !self.dry_run && command_exists("gtk-launch") && self.desktop_file_exists(desktop_id) {
                 let (rc, _) = self.run_cmd("gtk-launch", &[desktop_id], true);
                 if rc == 0 {
                     return self.ok("open_app", format!("Opening {app}."));
                 }
             }
             let parts: Vec<&str> = fallback_bin.split_whitespace().collect();
-            self.run_cmd(parts[0], &parts[1..], true);
-            return self.ok("open_app", format!("Opening {app}."));
+            if self.dry_run || command_exists(parts[0]) {
+                self.run_cmd(parts[0], &parts[1..], true);
+                return self.ok("open_app", format!("Opening {app}."));
+            }
         }
         if let Some(desktop) = self.discover_desktop_app(&app) {
             self.run_cmd("gtk-launch", &[&desktop], true);
@@ -291,15 +305,79 @@ impl OSController {
         if app.is_empty() {
             return self.err("close_app", "Which app should I close?");
         }
-        let proc_name = app_alias(&app)
+        if self.dry_run {
+            return self.ok("close_app", format!("Closed {app}."));
+        }
+
+        let base_token = app_alias(&app)
             .map(|(_, b)| b.split_whitespace().next().unwrap_or(&app))
             .unwrap_or(&app);
-        let short = Path::new(proc_name)
+        let short = Path::new(base_token)
             .file_name()
             .and_then(|s| s.to_str())
-            .unwrap_or(proc_name);
-        let (rc, _) = self.run_cmd("pkill", &["-x", short], false);
-        if rc == 0 || self.dry_run {
+            .unwrap_or(base_token)
+            .to_lowercase();
+
+        // Match both /proc/<pid>/comm and /proc/<pid>/cmdline (e.g. Mozilla Firefox runs as firefox-bin / MainThread!)
+        let mut patterns = vec![short.clone()];
+        if short == "firefox" {
+            patterns.extend(["firefox-bin".into(), "firefox-esr".into(), "/firefox/firefox".into()]);
+        } else if short == "libreoffice" {
+            patterns.push("soffice.bin".into());
+        } else if short == "code" {
+            patterns.push("/share/code/code".into());
+        }
+
+        let my_pid = std::process::id();
+        let mut killed = 0usize;
+        if let Ok(rd) = fs::read_dir("/proc") {
+            for entry in rd.flatten() {
+                let name = entry.file_name();
+                let s = name.to_string_lossy();
+                let Ok(pid) = s.parse::<u32>() else { continue };
+                if pid == my_pid || pid <= 2 {
+                    continue;
+                }
+                let comm = fs::read_to_string(entry.path().join("comm"))
+                    .unwrap_or_default()
+                    .trim()
+                    .to_lowercase();
+                let cmdline = fs::read(entry.path().join("cmdline"))
+                    .map(|bytes| {
+                        bytes
+                            .split(|b| *b == 0)
+                            .map(|part| String::from_utf8_lossy(part).to_lowercase())
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .unwrap_or_default();
+
+                // Never terminate our own assistant or core desktop shell
+                if comm.starts_with("gaza-ai") || cmdline.contains("gaza-ai") || comm == "gnome-shell" {
+                    continue;
+                }
+
+                let matched = patterns.iter().any(|p| {
+                    comm == *p
+                        || comm.starts_with(p.as_str())
+                        || cmdline.split_whitespace().next().map(|arg0| {
+                            Path::new(arg0)
+                                .file_name()
+                                .and_then(|f| f.to_str())
+                                .unwrap_or("")
+                                .contains(p.as_str())
+                        }).unwrap_or(false)
+                });
+                if matched {
+                    let (rc, _) = self.run_cmd("kill", &["-TERM", &pid.to_string()], false);
+                    if rc == 0 {
+                        killed += 1;
+                    }
+                }
+            }
+        }
+
+        if killed > 0 {
             self.ok("close_app", format!("Closed {app}."))
         } else {
             self.err("close_app", format!("{app} doesn't appear to be running."))
@@ -581,6 +659,16 @@ impl OSController {
         }
     }
 
+    fn act_tell_time(&self) -> ActionResult {
+        let (_, out) = self.run_cmd("date", &["+%A, %B %d, %Y at %I:%M %p"], false);
+        let msg = if out.is_empty() {
+            "Unable to read system clock.".into()
+        } else {
+            format!("It is {out}.")
+        };
+        self.ok("tell_time", msg)
+    }
+
     fn act_set_provider(&mut self, params: &BTreeMap<String, Value>) -> ActionResult {
         let prov = params
             .get("provider")
@@ -588,7 +676,10 @@ impl OSController {
             .unwrap_or("")
             .trim()
             .to_lowercase();
-        if !matches!(prov.as_str(), "auto" | "claude" | "ollama" | "openai_compat" | "builtin") {
+        if !matches!(
+            prov.as_str(),
+            "auto" | "claude" | "gemini" | "openai" | "ollama" | "builtin"
+        ) {
             return self.err("set_provider", format!("Unsupported provider: {prov}"));
         }
         self.config.ai_provider = prov.clone();

@@ -1,4 +1,4 @@
-//! Pluggable Multilingual Multi-Turn AI Brain (Anthropic Claude, Ollama, OpenAI/Gemini, & offline NLU).
+//! Pluggable Multilingual Multi-Turn AI Brain — Claude 5.6, Gemini Helium / 4, OpenAI GPT-6.2, Ollama Gemma 4 / Qwen 4 & Offline NLU.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -27,11 +27,12 @@ Convert the user's request into a single JSON object specifying an OS action:
 - {"action": "open_url", "params": {"url": "<https://...>"}}
 - {"action": "find_file", "params": {"query": "<filename>", "open_first": false}}
 - {"action": "system_status", "params": {}}
+- {"action": "tell_time", "params": {}}
 - {"action": "power_action", "params": {"mode": "suspend|reboot|shutdown"}}
 - {"action": "change_hotword", "params": {"hotword": "<new wake phrase>"}}
 - {"action": "set_silence_timeout", "params": {"seconds": 10}}
 - {"action": "set_language", "params": {"language": "auto|ar|en|fr|es|de|..."}}
-- {"action": "set_provider", "params": {"provider": "claude|ollama|openai_compat|builtin|auto"}}
+- {"action": "set_provider", "params": {"provider": "auto|claude|gemini|openai|ollama|builtin"}}
 - {"action": "remember_fact", "params": {"key": "<short_key>", "fact": "<fact to store>"}}
 - {"action": "recall_facts", "params": {"query": "<topic>"}}
 - {"action": "run_command", "params": {"command": "<safe bash command>"}}
@@ -101,7 +102,7 @@ impl GazaAIBrain {
         }
     }
 
-    /// Build multi-turn Anthropic Claude Messages API JSON payload including active conversation history.
+    /// Build multi-turn Anthropic Claude Messages API JSON payload (supports Claude 5.6 / Opus 5.6 / Fable 5.2 / Haiku 5.5).
     pub fn build_claude_payload(&self, utterance: &str, history: &[(String, String)]) -> Value {
         let mut messages = Vec::new();
         for (u, a) in history {
@@ -121,7 +122,7 @@ impl GazaAIBrain {
 
         json::obj(vec![
             ("model", Value::String(self.config.claude_model.clone())),
-            ("max_tokens", Value::Number(512.0)),
+            ("max_tokens", Value::Number(1024.0)),
             ("system", Value::String(self.build_system_prompt())),
             ("messages", Value::Array(messages)),
         ])
@@ -130,6 +131,7 @@ impl GazaAIBrain {
     pub fn parse_claude_response(&self, body: &str) -> Option<ParsedIntent> {
         let root = json::parse(body).ok()?;
         let blocks = root.get("content")?.as_array()?;
+        // Skip thinking blocks (Claude 5.6 adaptive thinking) and extract JSON from text blocks
         for block in blocks {
             if block.get("type").and_then(Value::as_str) == Some("text") {
                 if let Some(txt) = block.get("text").and_then(Value::as_str) {
@@ -161,20 +163,41 @@ impl GazaAIBrain {
             return parse_builtin(text);
         }
 
+        // Priority in "auto": Claude 5.6 -> Gemini 4/Helium -> OpenAI GPT-6.2 -> Local Ollama (Gemma 4 / Qwen 4) -> Built-in NLU
         if (provider == "claude" || provider == "auto") && !self.config.effective_claude_key().is_empty() {
             if let Some(intent) = self.query_claude(text, history) {
                 return intent;
             }
         }
 
-        if provider == "ollama" || provider == "auto" {
-            if let Some(intent) = self.query_ollama(text, history) {
+        if (provider == "gemini" || provider == "auto") && !self.config.effective_gemini_key().is_empty() {
+            if let Some(intent) = self.query_chat_completions(
+                &self.config.gemini_api_url,
+                &self.config.gemini_model,
+                &self.config.effective_gemini_key(),
+                "gemini",
+                text,
+                history,
+            ) {
                 return intent;
             }
         }
 
-        if (provider == "openai_compat" || provider == "auto") && !self.config.effective_openai_key().is_empty() {
-            if let Some(intent) = self.query_openai_compat(text, history) {
+        if (provider == "openai" || provider == "auto") && !self.config.effective_openai_key().is_empty() {
+            if let Some(intent) = self.query_chat_completions(
+                &self.config.openai_api_url,
+                &self.config.openai_model,
+                &self.config.effective_openai_key(),
+                "openai",
+                text,
+                history,
+            ) {
+                return intent;
+            }
+        }
+
+        if provider == "ollama" || provider == "auto" {
+            if let Some(intent) = self.query_ollama(text, history) {
                 return intent;
             }
         }
@@ -214,11 +237,12 @@ impl GazaAIBrain {
             &self.config.claude_api_url,
             &[
                 ("content-type", "application/json".into()),
-                ("x-api-key", api_key),
-                ("anthropic-version", "2023-06-01".into()),
+                ("x-api-key", api_key.clone()),
+                ("Authorization", format!("Bearer {api_key}")),
+                ("anthropic-version", self.config.claude_api_version.clone()),
             ],
             &payload,
-            15,
+            20,
         )?;
         self.parse_claude_response(&resp)
     }
@@ -255,20 +279,27 @@ impl GazaAIBrain {
         ])
         .to_json_string();
 
-        let resp = self.post_json(&url, &[("content-type", "application/json".into())], &payload, 8)?;
+        let resp = self.post_json(&url, &[("content-type", "application/json".into())], &payload, 10)?;
         let root = json::parse(&resp).ok()?;
         let content = root.get("message")?.get("content")?.as_str()?;
         extract_json_intent(content, "ollama")
     }
 
-    fn query_openai_compat(&self, utterance: &str, history: &[(String, String)]) -> Option<ParsedIntent> {
-        let api_key = self.config.effective_openai_key();
+    fn query_chat_completions(
+        &self,
+        base_url: &str,
+        model: &str,
+        api_key: &str,
+        source: &str,
+        utterance: &str,
+        history: &[(String, String)],
+    ) -> Option<ParsedIntent> {
         if api_key.is_empty() {
             return None;
         }
-        let url = format!("{}/chat/completions", self.config.api_base_url.trim_end_matches('/'));
+        let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
         let payload = json::obj(vec![
-            ("model", Value::String(self.config.api_model.clone())),
+            ("model", Value::String(model.to_string())),
             ("temperature", Value::Number(0.1)),
             ("messages", Value::Array(self.build_chat_messages(utterance, history))),
         ])
@@ -281,7 +312,7 @@ impl GazaAIBrain {
                 ("Authorization", format!("Bearer {api_key}")),
             ],
             &payload,
-            15,
+            20,
         )?;
         let root = json::parse(&resp).ok()?;
         let content = root
@@ -291,7 +322,7 @@ impl GazaAIBrain {
             .get("message")?
             .get("content")?
             .as_str()?;
-        extract_json_intent(content, "openai_compat")
+        extract_json_intent(content, source)
     }
 }
 
@@ -349,9 +380,74 @@ fn extract_first_number(s: &str) -> Option<i64> {
     }
 }
 
-fn strip_after_prefix<'a>(low: &'a str, prefixes: &[&str]) -> Option<&'a str> {
+fn strip_filler_suffix(s: &str) -> String {
+    let mut out = s.trim().trim_matches(|c: char| ".!?\"'،؟".contains(c)).to_string();
+    let fillers = [
+        " on the browser",
+        " in the browser",
+        " in firefox",
+        " on firefox",
+        " for me",
+        " please",
+        " now",
+        " من فضلك",
+    ];
+    loop {
+        let mut changed = false;
+        for f in fillers {
+            if out.ends_with(f) {
+                out.truncate(out.len() - f.len());
+                out = out.trim().to_string();
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    out
+}
+
+fn extract_domain_or_url(raw: &str) -> Option<String> {
+    let low = raw.to_lowercase();
+    for token in low.split_whitespace() {
+        let clean = token.trim_matches(|c: char| ",.!?\"'()[]".contains(c));
+        if clean.starts_with("http://") || clean.starts_with("https://") {
+            return Some(clean.to_string());
+        }
+        if clean.contains('.')
+            && !clean.starts_with('.')
+            && !clean.ends_with('.')
+            && (clean.ends_with(".com")
+                || clean.ends_with(".org")
+                || clean.ends_with(".net")
+                || clean.ends_with(".io")
+                || clean.ends_with(".dev")
+                || clean.ends_with(".ai")
+                || clean.ends_with(".edu")
+                || clean.ends_with(".gov")
+                || clean.contains(".com/")
+                || clean.contains(".org/"))
+        {
+            return Some(format!("https://{clean}"));
+        }
+    }
+    let known = match strip_filler_suffix(&low).as_str() {
+        "youtube" | "يوتيوب" => Some("https://www.youtube.com"),
+        "google" | "جوجل" => Some("https://www.google.com"),
+        "github" => Some("https://github.com"),
+        "gmail" => Some("https://mail.google.com"),
+        "wikipedia" => Some("https://www.wikipedia.org"),
+        "claude" => Some("https://claude.ai"),
+        "chatgpt" => Some("https://chatgpt.com"),
+        _ => None,
+    };
+    known.map(String::from)
+}
+
+fn strip_after_prefix<'a>(text: &'a str, prefixes: &[&str]) -> Option<&'a str> {
     for p in prefixes {
-        if let Some(rest) = low.strip_prefix(p) {
+        if let Some(rest) = text.strip_prefix(p) {
             let trimmed = rest.trim().trim_matches(|c: char| ".!?\"'،؟".contains(c));
             if !trimmed.is_empty() {
                 return Some(trimmed);
@@ -362,7 +458,9 @@ fn strip_after_prefix<'a>(low: &'a str, prefixes: &[&str]) -> Option<&'a str> {
 }
 
 fn map_multilingual_app_name(raw: &str) -> String {
-    let norm = normalize_speech(raw);
+    let cleaned = strip_filler_suffix(raw);
+    let cleaned = cleaned.strip_prefix("the ").unwrap_or(&cleaned).trim();
+    let norm = normalize_speech(cleaned);
     match norm.as_str() {
         "فايرفوكس" | "المتصفح" | "متصفح" | "navegador" | "navigateur" => "firefox".into(),
         "تيرمينال" | "الطرفيه" | "طرفيه" => "terminal".into(),
@@ -370,7 +468,7 @@ fn map_multilingual_app_name(raw: &str) -> String {
         "الاعدادات" | "اعدادات" | "ajustes" | "parametres" => "settings".into(),
         "الحاسبه" | "اله حاسبه" | "calculadora" | "calculatrice" => "calculator".into(),
         "في اس كود" | "كود" => "vs code".into(),
-        _ => raw.trim().to_string(),
+        _ => cleaned.to_string(),
     }
 }
 
@@ -378,7 +476,7 @@ pub fn parse_builtin(text: &str) -> ParsedIntent {
     let low = text.trim().to_lowercase();
     let norm = normalize_speech(text);
 
-    // 1. Hotword customization (English & Arabic)
+    // 1. Hotword customization
     for pat in [
         "change hotword to ",
         "change the hotword to ",
@@ -403,7 +501,7 @@ pub fn parse_builtin(text: &str) -> ParsedIntent {
         }
     }
 
-    // 2. Silence timeout customization (English & Arabic)
+    // 2. Silence timeout customization
     if low.contains("silence timeout") || low.contains("conversation timeout") || norm.contains("مهله الصمت") {
         if let Some(secs) = extract_first_number(text) {
             return ParsedIntent::simple(
@@ -441,10 +539,13 @@ pub fn parse_builtin(text: &str) -> ParsedIntent {
         ("use claude", "claude"),
         ("switch to claude", "claude"),
         ("استخدم كلود", "claude"),
+        ("use gemini", "gemini"),
+        ("switch to gemini", "gemini"),
+        ("use openai", "openai"),
+        ("switch to openai", "openai"),
+        ("use gpt", "openai"),
         ("use ollama", "ollama"),
         ("switch to ollama", "ollama"),
-        ("use gemini", "openai_compat"),
-        ("use openai", "openai_compat"),
         ("use offline mode", "builtin"),
     ] {
         if low.contains(phrase) || norm.contains(phrase) {
@@ -500,7 +601,12 @@ pub fn parse_builtin(text: &str) -> ParsedIntent {
         }
     }
 
-    // 6. Theme (English, Arabic, Spanish, French, German)
+    // 6. Current time
+    if low.contains("what time") || low.contains("current time") || norm.contains("كم الساعه") {
+        return ParsedIntent::simple("tell_time", vec![], "builtin");
+    }
+
+    // 7. Theme
     if low.contains("dark mode")
         || low.contains("night mode")
         || low.contains("dark theme")
@@ -525,7 +631,7 @@ pub fn parse_builtin(text: &str) -> ParsedIntent {
         return ParsedIntent::simple("set_theme", vec![("mode", Value::String("light".into()))], "builtin");
     }
 
-    // 7. Volume (English & Arabic)
+    // 8. Volume
     if low.contains("unmute") || norm.contains("الغاء الكتم") || norm.contains("فك الكتم") {
         return ParsedIntent::simple("set_volume", vec![("mode", Value::String("unmute".into()))], "builtin");
     }
@@ -550,7 +656,7 @@ pub fn parse_builtin(text: &str) -> ParsedIntent {
         return ParsedIntent::simple("set_volume", vec![("mode", Value::String("down".into()))], "builtin");
     }
 
-    // 8. Brightness
+    // 9. Brightness
     if low.contains("brightness") || norm.contains("السطوع") || norm.contains("الاضاءه") {
         if let Some(n) = extract_first_number(text) {
             return ParsedIntent::simple("set_brightness", vec![("level", Value::Number(n as f64))], "builtin");
@@ -569,7 +675,7 @@ pub fn parse_builtin(text: &str) -> ParsedIntent {
         return ParsedIntent::simple("set_brightness", vec![("mode", Value::String("up".into()))], "builtin");
     }
 
-    // 9. Media
+    // 10. Media
     if low == "pause" || low == "play pause" || low.contains("pause music") || low.contains("pause media") || low.contains("pause video") {
         return ParsedIntent::simple("media_control", vec![("command", Value::String("play-pause".into()))], "builtin");
     }
@@ -583,7 +689,7 @@ pub fn parse_builtin(text: &str) -> ParsedIntent {
         return ParsedIntent::simple("media_control", vec![("command", Value::String("previous".into()))], "builtin");
     }
 
-    // 10. Wi-Fi & Bluetooth
+    // 11. Wi-Fi & Bluetooth
     if low.contains("wifi") || low.contains("wi-fi") || norm.contains("الواي فاي") || norm.contains("واي فاي") {
         let state = if low.contains("off") || low.contains("disable") || norm.contains("اطف") || norm.contains("اغلق") { "off" } else { "on" };
         return ParsedIntent::simple("set_wifi", vec![("state", Value::String(state.into()))], "builtin");
@@ -593,7 +699,7 @@ pub fn parse_builtin(text: &str) -> ParsedIntent {
         return ParsedIntent::simple("set_bluetooth", vec![("state", Value::String(state.into()))], "builtin");
     }
 
-    // 11. Screenshot & Lock
+    // 12. Screenshot & Lock
     if low.contains("screenshot") || norm.contains("لقطه شاشه") || norm.contains("صور الشاشه") {
         return ParsedIntent::simple("take_screenshot", vec![], "builtin");
     }
@@ -601,7 +707,7 @@ pub fn parse_builtin(text: &str) -> ParsedIntent {
         return ParsedIntent::simple("lock_screen", vec![], "builtin");
     }
 
-    // 12. Power
+    // 13. Power
     if low.contains("shutdown") || low.contains("shut down") || low.contains("power off") || norm.contains("اطفاء الجهاز") {
         return ParsedIntent::simple("power_action", vec![("mode", Value::String("shutdown".into()))], "builtin");
     }
@@ -612,31 +718,31 @@ pub fn parse_builtin(text: &str) -> ParsedIntent {
         return ParsedIntent::simple("power_action", vec![("mode", Value::String("suspend".into()))], "builtin");
     }
 
-    // 13. System status
+    // 14. System status
     if low.contains("system status") || low.contains("battery") || low.contains("disk space") || low.contains("cpu") || norm.contains("حاله النظام") || norm.contains("البطاريه") {
         return ParsedIntent::simple("system_status", vec![], "builtin");
     }
 
-    // 14. Web search
+    // 15. Web search
     for pat in ["search the web for ", "search web for ", "search for ", "google ", "ابحث عن "] {
-        if let Some(idx) = norm.find(pat) {
-            let q = norm[idx + pat.len()..].trim();
+        if let Some(idx) = low.find(pat) {
+            let q = strip_filler_suffix(&text[idx + pat.len()..]);
             if !q.is_empty() {
-                return ParsedIntent::simple("web_search", vec![("query", Value::String(q.to_string()))], "builtin");
+                return ParsedIntent::simple("web_search", vec![("query", Value::String(q))], "builtin");
             }
         }
     }
 
-    // 15. File search
+    // 16. File search
     if let Some(q) = strip_after_prefix(&low, &["find file ", "find ", "locate ", "search files for "]) {
         return ParsedIntent::simple(
             "find_file",
-            vec![("query", Value::String(q.to_string())), ("open_first", Value::Bool(false))],
+            vec![("query", Value::String(strip_filler_suffix(q))), ("open_first", Value::Bool(false))],
             "builtin",
         );
     }
 
-    // 16. Shell command
+    // 17. Shell command
     for pat in ["run command ", "execute command ", "run shell "] {
         if let Some(rest) = low.strip_prefix(pat) {
             let offset = text.len().saturating_sub(rest.len());
@@ -647,26 +753,27 @@ pub fn parse_builtin(text: &str) -> ParsedIntent {
         }
     }
 
-    // 17. Close / Open app (English, Arabic, Spanish, French, German)
-    if let Some(app) = strip_after_prefix(&norm, &["close ", "quit ", "exit ", "kill ", "اغلق ", "قفل ", "cerrar ", "fermer "]) {
+    // 18. Close app
+    if let Some(app) = strip_after_prefix(&low, &["close ", "quit ", "exit ", "kill ", "cerrar ", "fermer "])
+        .or_else(|| strip_after_prefix(&norm, &["اغلق ", "قفل "]))
+    {
         return ParsedIntent::simple(
             "close_app",
             vec![("app", Value::String(map_multilingual_app_name(app)))],
             "builtin",
         );
     }
-    if let Some(target) = strip_after_prefix(&norm, &["open ", "launch ", "start ", "run ", "افتح ", "شغل ", "abrir ", "ouvrir ", "öffne "]) {
-        if target.starts_with("http://")
-            || target.starts_with("https://")
-            || target.contains(".com")
-            || target.contains(".org")
-            || target.contains(".dev")
-        {
-            return ParsedIntent::simple("open_url", vec![("url", Value::String(target.to_string()))], "builtin");
+
+    // 19. Open URL or app (handles "open youtube.com on the browser", "open github", "open firefox", etc.)
+    if let Some(raw_target) = strip_after_prefix(&low, &["open ", "launch ", "start ", "run ", "go to ", "visit ", "abrir ", "ouvrir ", "öffne "])
+        .or_else(|| strip_after_prefix(&norm, &["افتح ", "شغل "]))
+    {
+        if let Some(url) = extract_domain_or_url(raw_target) {
+            return ParsedIntent::simple("open_url", vec![("url", Value::String(url))], "builtin");
         }
         return ParsedIntent::simple(
             "open_app",
-            vec![("app", Value::String(map_multilingual_app_name(target)))],
+            vec![("app", Value::String(map_multilingual_app_name(raw_target)))],
             "builtin",
         );
     }
@@ -676,7 +783,7 @@ pub fn parse_builtin(text: &str) -> ParsedIntent {
         vec![(
             "text",
             Value::String(format!(
-                "I heard '{text}'. Configure Claude, local Ollama, or Gemini in Gaza AI Settings for full multilingual conversation, or try commands like 'open firefox' or 'dark mode'."
+                "I heard '{text}'. Configure Claude 5.6, Gemini Helium/4, OpenAI GPT-6.2, or local Ollama (Gemma 4) in Gaza AI Settings for full conversational control, or try commands like 'open firefox', 'close firefox', or 'dark mode'."
             )),
         )],
         "builtin",

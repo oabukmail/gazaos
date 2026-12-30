@@ -41,7 +41,7 @@ jobs:
       - name: Install validation & Rust tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y shellcheck python3-yaml python3-pil desktop-file-utils libxml2-utils sqlite3 rustc cargo
+          sudo apt-get install -y shellcheck python3-yaml python3-pil desktop-file-utils libxml2-utils sqlite3 rustc cargo gcc pkg-config libgtk-4-dev libadwaita-1-dev
 
       - name: Run GazaOS validation & Rust test suite
         run: |
@@ -63,12 +63,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install ISO, Rust & QEMU boot-test toolchain
+      - name: Install ISO, Rust, GTK4/Libadwaita & QEMU boot-test toolchain
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             cargo \
             rustc \
+            gcc \
+            pkg-config \
+            libgtk-4-dev \
+            libadwaita-1-dev \
             sqlite3 \
             debootstrap \
             squashfs-tools \
@@ -101,17 +105,16 @@ jobs:
           ISO_FILE="$(ls dist/*.iso | head -n 1)"
           xorriso -indev "${ISO_FILE}" -ls /boot/grub /casper /EFI/BOOT /.disk
 
-          # Smoke-test booting in QEMU Legacy BIOS (same mode as VirtualBox default)
+          # Smoke-test booting in QEMU Legacy BIOS (same mode as VirtualBox default) and UEFI (OVMF pflash)
           # Sends Down, Down, Enter to select "Verbose / Serial Console" entry from GRUB menu
           # and asserts Linux kernel 7.x actually starts booting!
           run_boot_test() {
             local mode="$1"
-            local extra_flag="$2"
+            shift
             local log_file="/tmp/qemu-${mode}.log"
             local mon_sock="/tmp/qemu-${mode}.sock"
             rm -f "${log_file}" "${mon_sock}"
             echo "=== Running QEMU ${mode} boot test ==="
-            # shellcheck disable=SC2086
             qemu-system-x86_64 \
               -m 1024 \
               -cdrom "${ISO_FILE}" \
@@ -119,23 +122,35 @@ jobs:
               -display none \
               -serial "file:${log_file}" \
               -monitor "unix:${mon_sock},server,nowait" \
-              ${extra_flag} &
+              "$@" &
             local qpid=$!
 
-            sleep 6
-            if [[ -S "${mon_sock}" ]]; then
-              printf 'sendkey down\n' | socat - "UNIX-CONNECT:${mon_sock}" || true
-              sleep 1
-              printf 'sendkey down\n' | socat - "UNIX-CONNECT:${mon_sock}" || true
-              sleep 1
-              printf 'sendkey ret\n'  | socat - "UNIX-CONNECT:${mon_sock}" || true
+            send_grub_serial_select() {
+              if [[ -S "${mon_sock}" ]]; then
+                printf 'sendkey down\n' | socat - "UNIX-CONNECT:${mon_sock}" >/dev/null 2>&1 || true
+                sleep 1
+                printf 'sendkey down\n' | socat - "UNIX-CONNECT:${mon_sock}" >/dev/null 2>&1 || true
+                sleep 1
+                printf 'sendkey ret\n'  | socat - "UNIX-CONNECT:${mon_sock}" >/dev/null 2>&1 || true
+              fi
+            }
+
+            if [[ "${mode}" == "uefi" ]]; then
+              sleep 9
+            else
+              sleep 6
             fi
+            send_grub_serial_select
 
             local ok=0
-            for _ in $(seq 1 35); do
+            for i in $(seq 1 40); do
               if grep -q "Linux version" "${log_file}" 2>/dev/null; then
                 ok=1
                 break
+              fi
+              # Retry menu selection once in case UEFI firmware init was slower under software TCG
+              if [[ "${mode}" == "uefi" && "${i}" -eq 8 ]]; then
+                send_grub_serial_select
               fi
               sleep 1
             done
@@ -151,10 +166,16 @@ jobs:
             echo "PASS: QEMU ${mode} booted GRUB menu -> Linux kernel!"
           }
 
-          run_boot_test "bios" ""
+          run_boot_test "bios"
           for ovmf in /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd; do
             if [[ -f "${ovmf}" ]]; then
-              run_boot_test "uefi" "-bios ${ovmf}"
+              uefi_args=(-drive "if=pflash,format=raw,readonly=on,file=${ovmf}")
+              ovmf_vars="${ovmf/CODE/VARS}"
+              if [[ -f "${ovmf_vars}" ]]; then
+                cp "${ovmf_vars}" /tmp/ovmf-vars.fd
+                uefi_args+=(-drive "if=pflash,format=raw,file=/tmp/ovmf-vars.fd")
+              fi
+              run_boot_test "uefi" "${uefi_args[@]}"
               break
             fi
           done
@@ -197,8 +218,9 @@ jobs:
           ## GazaOS 26.04 LTS (Olive) — Bootable Live & Install ISO
 
           - **Base:** Ubuntu 26.04 LTS (\`resolute\`), Linux 7.0, GNOME 50 Wayland
-          - **Gaza AI:** 100% Native Rust continuous multilingual voice control (\`"Hey Gaza"\` / \`"يا غزة"\`, 10s configurable silence timeout, Anthropic Claude + Ollama + Gemini/OpenAI, behavior learning & suggestion popups)
-          - **Verified:** Automated QEMU Legacy BIOS (VirtualBox) and UEFI boot tests passed.
+          - **Native GTK4 / Libadwaita Desktop Apps:** Built-in **GazaOS Welcome**, **Gaza AI Settings** (GNOME Preferences style), and **Proactive Suggestion Popups** — zero browser tabs or web servers.
+          - **Gaza AI (100% Native Rust):** Continuous multilingual voice control (\`"Hey Gaza"\` / \`"يا غزة"\`, 10s configurable silence timeout) with latest Dec 2026 models: **Anthropic Claude 5.6** (\`claude-sonnet-5-6\`), **Google Gemini Helium / Gemini 4**, **OpenAI GPT-6.2 Sol**, and **local offline Ollama Gemma 4 / Qwen 4**.
+          - **Verified:** Automated QEMU Legacy BIOS (VirtualBox) and UEFI (OVMF) boot tests passed.
 
           ### Reassembling the ISO from Release Parts
           Because the full desktop ISO is ~$(numfmt --to=iec-i --suffix=B "${ISO_BYTES}") (above GitHub's 2 GiB per-file Release limit), it is split into parts below. Download all \`.part.*\` files into one folder and run:
@@ -222,8 +244,9 @@ jobs:
           ## GazaOS 26.04 LTS (Olive) — Bootable Live & Install ISO
 
           - **Base:** Ubuntu 26.04 LTS (\`resolute\`), Linux 7.0, GNOME 50 Wayland
-          - **Gaza AI:** 100% Native Rust continuous multilingual voice control (\`"Hey Gaza"\` / \`"يا غزة"\`, 10s configurable silence timeout, Anthropic Claude + Ollama + Gemini/OpenAI, behavior learning & suggestion popups)
-          - **Verified:** Automated QEMU Legacy BIOS (VirtualBox) and UEFI boot tests passed.
+          - **Native GTK4 / Libadwaita Desktop Apps:** Built-in **GazaOS Welcome**, **Gaza AI Settings**, and **Proactive Suggestion Popups**.
+          - **Gaza AI (100% Native Rust):** Continuous multilingual voice control (\`"Hey Gaza"\` / \`"يا غزة"\`, 10s configurable silence timeout) with **Claude 5.6**, **Gemini 4 / Helium**, **GPT-6.2 Sol**, and **Ollama Gemma 4**.
+          - **Verified:** Automated QEMU Legacy BIOS (VirtualBox) and UEFI (OVMF) boot tests passed.
           EOF
           fi
           ls -lh release-assets/

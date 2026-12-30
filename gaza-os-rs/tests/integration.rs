@@ -174,12 +174,26 @@ fn test_multilingual_arabic_and_all_languages_support() {
 }
 
 #[test]
-fn test_claude_multiturn_messages_api_payload_and_provider_switch() {
-    let dir = temp_dir("claude");
+fn test_latest_dec2026_models_claude_5_6_thinking_and_provider_switch() {
+    let dir = temp_dir("claude56");
     let db = dir.join("memory.db");
     let mut cfg = GazaAIConfig::load(Some(&dir));
-    cfg.ai_provider = "claude".into();
+
+    // Verify latest Dec 2026 default model IDs
+    assert_eq!(cfg.claude_model, "claude-sonnet-5-6");
+    assert_eq!(cfg.claude_api_version, "2026-10-21");
+    assert_eq!(cfg.gemini_model, "gemini-helium");
+    assert_eq!(cfg.openai_model, "gpt-6.2-sol");
+    assert_eq!(cfg.ollama_model, "gemma4:e4b");
+
+    // Verify retired model auto-migration on reload
     cfg.claude_model = "claude-sonnet-4-5".into();
+    cfg.save(Some(&dir)).unwrap();
+    let migrated = GazaAIConfig::load(Some(&dir));
+    assert_eq!(migrated.claude_model, "claude-sonnet-5-6");
+
+    let mut cfg = migrated;
+    cfg.ai_provider = "claude".into();
 
     let mem = MemoryStore::new(Some(db));
     mem.set_fact("workspace", "Main repo is ~/dev/gazaos", "user", 1.0);
@@ -189,36 +203,53 @@ fn test_claude_multiturn_messages_api_payload_and_provider_switch() {
         ("open firefox".to_string(), "Opening firefox.".to_string()),
     ];
     let payload = brain.build_claude_payload("Now switch to dark mode", &history);
-    assert_eq!(payload.get("model").and_then(Value::as_str), Some("claude-sonnet-4-5"));
+    assert_eq!(
+        payload.get("model").and_then(Value::as_str),
+        Some("claude-sonnet-5-6")
+    );
     let sys = payload.get("system").and_then(Value::as_str).unwrap();
     assert!(sys.contains("Main repo is ~/dev/gazaos"));
     assert!(sys.contains("ANY human language"));
     // History (2 messages) + current user turn (1) = 3 messages
     assert_eq!(payload.get("messages").and_then(Value::as_array).unwrap().len(), 3);
 
+    // Claude 5.6 may emit an adaptive thinking block before the JSON text block
     let mock_claude_resp = r#"{
         "id": "msg_01XYZ",
         "type": "message",
         "role": "assistant",
-        "model": "claude-sonnet-4-5",
+        "model": "claude-sonnet-5-6",
         "content": [
+            {
+                "type": "thinking",
+                "thinking": "The user wants dark mode enabled."
+            },
             {
                 "type": "text",
                 "text": "{\"action\": \"set_theme\", \"params\": {\"mode\": \"dark\"}}"
             }
         ]
     }"#;
-    let parsed = brain.parse_claude_response(mock_claude_resp).expect("Claude response should parse");
+    let parsed = brain
+        .parse_claude_response(mock_claude_resp)
+        .expect("Claude 5.6 response with thinking block should parse");
     assert_eq!(parsed.source, "claude");
     assert_eq!(parsed.action, "set_theme");
     assert_eq!(parsed.params.get("mode").and_then(Value::as_str), Some("dark"));
 
     let mut ctrl = OSController::new(cfg, Some(mem), Some(dir.clone()), true);
-    let intent = brain.parse("switch to claude");
-    assert_eq!(intent.action, "set_provider");
-    let res = ctrl.execute(&intent.action, &intent.params, true);
-    assert!(res.ok);
-    assert_eq!(GazaAIConfig::load(Some(&dir)).ai_provider, "claude");
+    for (phrase, expected_provider) in [
+        ("switch to claude", "claude"),
+        ("switch to gemini", "gemini"),
+        ("switch to openai", "openai"),
+        ("switch to ollama", "ollama"),
+    ] {
+        let intent = brain.parse(phrase);
+        assert_eq!(intent.action, "set_provider");
+        let res = ctrl.execute(&intent.action, &intent.params, true);
+        assert!(res.ok, "Failed switching provider with '{phrase}': {}", res.message);
+        assert_eq!(GazaAIConfig::load(Some(&dir)).ai_provider, expected_provider);
+    }
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -237,6 +268,10 @@ fn test_full_os_control_knowledge_and_destructive_confirmation() {
 
     let cases = [
         ("open firefox", "open_app"),
+        ("close firefox", "close_app"),
+        ("open youtube.com on the browser", "open_url"),
+        ("open youtube", "open_url"),
+        ("what time is it", "tell_time"),
         ("set volume to 70", "set_volume"),
         ("mute", "set_volume"),
         ("switch to dark mode", "set_theme"),
@@ -255,6 +290,18 @@ fn test_full_os_control_knowledge_and_destructive_confirmation() {
         let res = ctrl.execute(&intent.action, &intent.params, false);
         assert!(res.ok, "Failed executing {text}: {}", res.message);
     }
+
+    // Verify clean URL extraction when user includes filler phrases like "on the browser"
+    let yt_url = brain.parse("open youtube.com on the browser");
+    assert_eq!(
+        yt_url.params.get("url").and_then(Value::as_str),
+        Some("https://youtube.com")
+    );
+    let yt_name = brain.parse("open youtube");
+    assert_eq!(
+        yt_name.params.get("url").and_then(Value::as_str),
+        Some("https://www.youtube.com")
+    );
 
     let i1 = brain.parse("remember that my coding workspace is in ~/dev/gazaos");
     assert_eq!(i1.action, "remember_fact");

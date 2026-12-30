@@ -1,13 +1,32 @@
-//! Gaza AI Proactive Suggestion Popup (native Rust binary using GTK4 Zenity / libnotify).
+//! Gaza AI Proactive Suggestion Popup — 100% Native GTK4 / Libadwaita desktop popup (with libnotify fallback).
 
 use std::env;
+use std::ffi::CString;
+use std::os::raw::{c_char, c_int};
 use std::process::{Command, ExitCode};
 
-use gaza_ai::config::GazaAIConfig;
 use gaza_ai::json::{self, Value};
-use gaza_ai::memory::MemoryStore;
-use gaza_ai::os_controller::OSController;
 use gaza_ai::voice::command_exists;
+
+extern "C" {
+    fn gaza_run_popup_window(
+        payload_json: *const c_char,
+        title: *const c_char,
+        body: *const c_char,
+        accept_label: *const c_char,
+    ) -> c_int;
+}
+
+fn has_graphical_session() -> bool {
+    env::var("WAYLAND_DISPLAY")
+        .map(|v| !v.is_empty())
+        .unwrap_or(false)
+        || env::var("DISPLAY").map(|v| !v.is_empty()).unwrap_or(false)
+}
+
+fn to_cstring(s: &str) -> CString {
+    CString::new(s.replace('\0', " ")).unwrap_or_else(|_| CString::new("").unwrap())
+}
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
@@ -30,60 +49,34 @@ fn main() -> ExitCode {
         return ExitCode::from(1);
     };
 
-    let rule_id = payload.get("rule_id").and_then(Value::as_str).unwrap_or("");
-    let title = payload.get("title").and_then(Value::as_str).unwrap_or("Gaza AI Suggestion");
+    let title = payload
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("Gaza AI Suggestion");
     let body = payload.get("body").and_then(Value::as_str).unwrap_or("");
-    let accept_label = payload.get("accept_label").and_then(Value::as_str).unwrap_or("Yes, Do It");
-    let action = payload.get("action").and_then(Value::as_str).unwrap_or("reply");
-    let params = payload
-        .get("params")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
+    let accept_label = payload
+        .get("accept_label")
+        .and_then(Value::as_str)
+        .unwrap_or("Yes, Do It");
 
-    let cfg = GazaAIConfig::load(None);
-    let mem = MemoryStore::new(None);
-
-    if command_exists("zenity") {
-        let out = Command::new("zenity")
-            .args([
-                "--question",
-                "--title",
-                "Gaza AI Suggestion",
-                "--icon",
-                "gazaos-logo",
-                "--width",
-                "420",
-                "--timeout",
-                "18",
-                "--ok-label",
-                accept_label,
-                "--cancel-label",
-                "Not Now",
-                "--extra-button",
-                "Don't Ask Again",
-                "--text",
-                &format!("<b>{title}</b>\n\n{body}"),
-            ])
-            .output();
-
-        if let Ok(result) = out {
-            let stdout = String::from_utf8_lossy(&result.stdout).trim().to_string();
-            if stdout == "Don't Ask Again" {
-                if !rule_id.is_empty() {
-                    mem.record_suggestion_feedback(rule_id, "muted", None);
-                }
-            } else if result.status.success() {
-                if !rule_id.is_empty() {
-                    mem.record_suggestion_feedback(rule_id, "accepted", None);
-                }
-                let mut ctrl = OSController::new(cfg, Some(mem), None, false);
-                ctrl.execute(action, &params, true);
-            } else if result.status.code() == Some(1) && !rule_id.is_empty() {
-                mem.record_suggestion_feedback(rule_id, "dismissed", None);
-            }
-            return ExitCode::SUCCESS;
-        }
+    if has_graphical_session() {
+        let c_payload = to_cstring(&payload_raw);
+        let c_title = to_cstring(title);
+        let c_body = to_cstring(body);
+        let c_accept = to_cstring(accept_label);
+        let status = unsafe {
+            gaza_run_popup_window(
+                c_payload.as_ptr(),
+                c_title.as_ptr(),
+                c_body.as_ptr(),
+                c_accept.as_ptr(),
+            )
+        };
+        return if status == 0 {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(status as u8)
+        };
     }
 
     if command_exists("notify-send") {

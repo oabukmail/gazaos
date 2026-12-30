@@ -6,11 +6,11 @@ A clean, modern, **Ubuntu 26.04 LTS (`resolute` / Resolute Raccoon)** desktop op
 
 ## Key Features
 
-- **Gaza AI Continuous Multilingual Voice Control (`"Hey Gaza"` / `"يا غزة"`) — 100% Native Rust** — Always-on, low-memory compiled Rust voice daemon (`gaza-ai.service`, `Super+Space` push-to-talk) supporting **all languages** (auto-detected via multilingual Whisper + script-aware TTS + multilingual AI prompt). Say your customizable wake hotword once (default `"hey gaza"`) and keep talking naturally in a **continuous multi-turn conversation**—you only need to say the hotword again after **10 seconds of silence** (configurable in **Gaza AI Control Center**, CLI, or by voice). Controls the full OS (apps, audio, media, brightness, themes, Wi-Fi/Bluetooth, files, web search, power & shell with safety confirmations), powered by **Anthropic Claude (`claude-sonnet-4-5`)**, **local offline Ollama**, **Gemini/OpenAI-compatible APIs**, or the **offline built-in engine**, with local SQLite **behavior learning** and **proactive suggestion popups**.
+- **Gaza AI Continuous Multilingual Voice Control (`"Hey Gaza"` / `"يا غزة"`) — 100% Native Rust + GTK4/Libadwaita** — Always-on, low-memory compiled Rust voice daemon (`gaza-ai.service`, `Super+Space` push-to-talk) supporting **all languages** (auto-detected via multilingual Whisper + script-aware TTS + multilingual AI prompt). Say your customizable wake hotword once (default `"hey gaza"`) and keep talking naturally in a **continuous multi-turn conversation**—you only need to say the hotword again after **10 seconds of silence** (configurable in native **Gaza AI Settings**, CLI, or by voice). Controls the full OS (apps, audio, media, brightness, themes, Wi-Fi/Bluetooth, files, web search, power & shell with safety confirmations), powered by **Anthropic Claude 5.6 (`claude-sonnet-5-6`, `claude-opus-5-6`, `claude-fable-5-2`, `claude-haiku-5-5`)**, **Google Gemini (`gemini-helium`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen`)**, **OpenAI (`gpt-6.2-sol`, `gpt-6.3-astra`, `gpt-6.1-terra`)**, **local offline Ollama (`gemma4:e4b`, `qwen4:35b-a3b`)**, or the **offline built-in engine**, with local SQLite **behavior learning** and **native GTK4/Libadwaita proactive suggestion popups**.
 - **Ubuntu 26.04 LTS (Resolute Raccoon) Base** — Linux kernel 7.0, modern hardware firmware, Rust-hardened system utilities, and standard security support through 2031.
 - **Refined GNOME 50 Desktop (Wayland-Native)** — Ships GNOME 50 with Ubuntu 26.04's modern GTK4/Libadwaita core apps (`ptyxis` terminal, `loupe` image viewer, `papers` document viewer), adaptive Day & Night wallpapers, `Yaru-sage` emerald/olive accent, floating bottom dock, and Inter & JetBrains Mono typography.
 - **Flatpak + Flathub Pre-Enabled (No Snap)** — `snapd` is APT-pinned to `-10`; Firefox is installed natively from Mozilla's official APT repository; GNOME Software ships with the Flatpak plugin and Flathub pre-configured.
-- **Curated Applications** — Firefox (native `.deb`), LibreOffice, VLC, GIMP, Visual Studio Code (official Microsoft APT repo), GParted, GNOME Tweaks, and native Rust **GazaOS Welcome** & **Gaza AI Control Center** apps.
+- **Curated Applications** — Firefox (native `.deb`), LibreOffice, VLC, GIMP, Visual Studio Code (official Microsoft APT repo), GParted, GNOME Tweaks, and native GTK4/Libadwaita **GazaOS Welcome** & **Gaza AI Settings** built-in apps.
 - **Calamares GUI Installer (Qt6 / Wayland-Safe)** — Boot into a full Live desktop session (`Try GazaOS`) and install to disk with UEFI & Legacy BIOS support, ext4/Btrfs/XFS, and optional LUKS full-disk encryption via `/usr/local/bin/gazaos-install`.
 - **Custom Boot Experience** — Custom GRUB2 graphical menu (`branding/grub/gazaos/`) and animated Plymouth boot splash (`branding/plymouth/gazaos/`) with LUKS password dialog support.
 - **Hybrid Bootable ISO + GitHub Actions CI** — Builds a hybrid `x86_64` ISO on `ubuntu-26.04` runners or Docker, bootable on UEFI & BIOS hardware, USB drives, QEMU, and VirtualBox.
@@ -21,18 +21,21 @@ A clean, modern, **Ubuntu 26.04 LTS (`resolute` / Resolute Raccoon)** desktop op
 
 ```text
 gazaos/
-├── gaza-os-rs/                      # 100% Native Rust (zero external crates!) OS AI & Desktop Suite
-│   ├── Cargo.toml                   # Compiles 5 stripped binaries (~500-720 KB each)
+├── gaza-os-rs/                      # 100% Native Rust + GTK4/Libadwaita (zero external crates!) OS AI & Desktop Suite
+│   ├── Cargo.toml                   # Compiles 5 native ELF binaries (zero browser/webpage UI)
+│   ├── build.rs                     # Compiles & links native GTK4/Libadwaita UI (ui/gaza_ui.c)
+│   ├── ui/gaza_ui.c                 # Native Libadwaita Preferences, Welcome, and Suggestion Popup windows
 │   ├── src/
-│   │   ├── brain.rs                 # Anthropic Claude Messages API, Ollama, OpenAI/Gemini & offline NLU
+│   │   ├── brain.rs                 # Claude 5.6, Gemini 4/Helium, OpenAI GPT-6.2, Ollama Gemma 4 & offline NLU
 │   │   ├── config.rs                # Customizable hotword ("hey gaza"), provider keys, quiet hours
+│   │   ├── ffi.rs                   # Rust C-ABI bridge for the native GTK4/Libadwaita UI
 │   │   ├── voice.rs                 # Fuzzy hotword matcher, PipeWire mic capture, whisper.cpp, TTS
 │   │   ├── memory.rs                # Local SQLite behavior logger, habit & co-occurrence learner
-│   │   ├── os_controller.rs         # Full GNOME 50 / PipeWire / NetworkManager / shell control + safety gate
+│   │   ├── os_controller.rs         # Full GNOME 50 / PipeWire / NetworkManager / /proc / shell control + safety gate
 │   │   ├── proactive.rs             # Polite proactive suggestion engine with cooldowns & mute
 │   │   ├── daemon.rs                # Multi-threaded voice listener + /proc behavior observer
 │   │   └── bin/                     # gaza-ai-daemon, gaza-ai-ctl, gaza-ai-popup, gaza-ai-settings, gazaos-welcome
-│   └── tests/integration.rs         # End-to-end Rust tests (Claude API, hotword, OS control, habits, popups)
+│   └── tests/integration.rs         # End-to-end Rust tests (Claude 5.6, Gemini 4, GPT-6.2, hotword, OS control, habits)
 ├── config/
 │   ├── os.conf                      # Central OS metadata (Ubuntu 26.04 / resolute), ISO filename
 │   ├── apt/                         # Anti-Snap pin & Mozilla native Firefox pin

@@ -1,4 +1,6 @@
-# GazaOS Native Rust AI Voice Control, SQLite Memory, Media & Popup Stack (Zero Python!)
+# GazaOS Native Rust AI Voice Control, GTK4/Libadwaita UI, SQLite Memory & Media Stack (Zero Python!)
+libadwaita-1-0
+libgtk-4-1
 sqlite3
 curl
 pipewire-bin
@@ -7,5 +9,4 @@ espeak-ng
 speech-dispatcher
 playerctl
 brightnessctl
-zenity
 libnotify-bin

@@ -24,7 +24,7 @@ pub enum ConversationState {
 
 fn tracked_app_name(comm: &str) -> Option<&'static str> {
     match comm {
-        "firefox" => Some("firefox"),
+        "firefox" | "firefox-bin" | "firefox-esr" => Some("firefox"),
         "code" => Some("vs code"),
         "ptyxis" => Some("terminal"),
         "nautilus" => Some("files"),
