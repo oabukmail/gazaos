@@ -413,6 +413,33 @@ fn test_conversational_folder_create_and_rename_follow_up() {
     let turns = mem.recent_conversation_turns(10);
     assert_eq!(turns.len(), 3);
 
+    // Verify location-before-name phrasing parses cleanly offline
+    let brain = GazaAIBrain::new(GazaAIConfig::load(Some(&dir)), Some(mem.clone()));
+    let loc_intent = brain.parse("create a folder in home named Test1");
+    assert_eq!(loc_intent.action, "create_folder");
+    assert_eq!(loc_intent.params.get("name").and_then(Value::as_str), Some("Test1"));
+    assert_eq!(loc_intent.params.get("location").and_then(Value::as_str), Some("home"));
+
+    // Verify run_shell mkdir synchronizes session_context.last_folder for conversational follow-up rename
+    let shell_folder = dir.join("ShellFolder");
+    let mut shell_params = std::collections::BTreeMap::new();
+    shell_params.insert(
+        "command".into(),
+        Value::String(format!("mkdir -p {}", shell_folder.display())),
+    );
+    let shell_out = exec.execute_agent_tool("run_shell", &shell_params, None);
+    assert!(shell_folder.is_dir(), "ShellFolder should exist on disk: {shell_out}");
+    assert_eq!(
+        mem.get_context("last_folder").as_deref(),
+        Some(shell_folder.to_string_lossy().as_ref()),
+        "run_shell mkdir should update session_context.last_folder"
+    );
+
+    let r_shell_rename = exec.execute_request("rename that folder to RenamedFolder", |_| {});
+    assert!(r_shell_rename.ok, "follow-up rename after shell mkdir failed: {}", r_shell_rename.message);
+    assert!(dir.join("RenamedFolder").is_dir(), "RenamedFolder should exist on disk");
+    assert!(!shell_folder.exists(), "ShellFolder should have been renamed");
+
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -451,10 +478,13 @@ fn test_multimodal_vision_payloads_human_input_and_agent_routing() {
     };
     assert_eq!(scale_image_to_screen(640, 360, Some(&frame)), (960, 540, 1920, 1080));
 
-    // Verify fast-path vs autonomous live-vision routing
+    // Verify fast-path vs conversational/autonomous LLM routing:
+    // Pure context-free hardware/system toggles take the fast path, while folder/file/pronoun
+    // and complex GUI requests always route to the conversational LLM when configured.
     assert!(is_fast_direct_intent("set volume to 60").is_some());
-    assert!(is_fast_direct_intent("create a folder named Test1").is_some());
-    assert!(is_fast_direct_intent("rename that folder to Test5").is_some());
+    assert!(is_fast_direct_intent("switch to dark mode").is_some());
+    assert!(is_fast_direct_intent("create a folder named Test1").is_none());
+    assert!(is_fast_direct_intent("rename that folder to Test5").is_none());
     assert!(is_fast_direct_intent("search for google chrome and install it").is_none());
     assert!(is_fast_direct_intent("open blender and create a 3D house").is_none());
     assert!(is_fast_direct_intent("click the download button").is_none());

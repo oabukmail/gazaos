@@ -229,13 +229,27 @@ fn parse_ddg_lite_html(html: &str) -> Vec<String> {
     items
 }
 
-/// Decides if a user request is a simple instant 1-step OS command that needs ZERO mouse/vision loop.
+/// Decides if a user request is a purely context-free hardware/settings toggle that needs ZERO
+/// LLM reasoning or conversational context (e.g. "mute", "dark mode", "set volume to 60").
+/// Conversational, pronoun ("that", "it"), file/folder, install, and GUI requests NEVER get
+/// hijacked here when an LLM is configured!
 pub fn is_fast_direct_intent(utterance: &str) -> Option<ParsedIntent> {
     let low = utterance.trim().to_lowercase();
-    // Multi-step or visual/install requests ALWAYS go to the autonomous vision agent when an LLM is available
-    let complex_markers = [
+    let conversational_or_complex = [
         " and ",
         " then ",
+        " it",
+        " that",
+        " this",
+        " them",
+        " those",
+        "folder",
+        "directory",
+        "file",
+        "rename",
+        "create",
+        "delete",
+        "move ",
         "install ",
         "download ",
         "blender",
@@ -254,8 +268,10 @@ pub fn is_fast_direct_intent(utterance: &str) -> Option<ParsedIntent> {
         "ثم ",
         "ثبت ",
         "نزل ",
+        "مجلد",
+        "ملف",
     ];
-    if complex_markers.iter().any(|m| low.contains(m)) {
+    if conversational_or_complex.iter().any(|m| low.contains(m)) {
         return None;
     }
 
@@ -276,14 +292,6 @@ pub fn is_fast_direct_intent(utterance: &str) -> Option<ParsedIntent> {
             | "set_silence_timeout"
             | "set_language"
             | "set_provider"
-            | "remember_fact"
-            | "recall_facts"
-            | "create_folder"
-            | "rename_path"
-            | "delete_path"
-            | "open_url"
-            | "open_app"
-            | "close_app"
     ) {
         Some(intent)
     } else {
@@ -303,6 +311,35 @@ pub fn scale_image_to_screen(ix: i32, iy: i32, frame: Option<&CapturedFrame>) ->
     let sx = ((ix as f64) * (sw as f64) / (iw as f64)).round() as i32;
     let sy = ((iy as f64) * (sh as f64) / (ih as f64)).round() as i32;
     (sx.clamp(0, sw), sy.clamp(0, sh), sw, sh)
+}
+
+/// Best-effort extraction of created/moved path from shell commands like `mkdir -p ~/Test1` or `mv ~/Test1 ~/Test5`
+/// so session_context stays synchronized even when the LLM uses `run_shell` instead of `create_folder`.
+fn extract_shell_last_path(cmd: &str) -> Option<String> {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/gaza".into());
+    for part in cmd.split("&&").chain(cmd.split(';')) {
+        let tokens: Vec<&str> = part.split_whitespace().collect();
+        if tokens.is_empty() {
+            continue;
+        }
+        let bin = tokens[0];
+        if bin == "mkdir" || bin == "mv" || bin == "touch" {
+            if let Some(last_arg) = tokens.iter().rev().find(|t| !t.starts_with('-')) {
+                let cleaned = last_arg.trim_matches(|c: char| "\"'".contains(c));
+                if !cleaned.is_empty() && cleaned != bin {
+                    let expanded = if let Some(rest) = cleaned.strip_prefix("~/") {
+                        format!("{home}/{rest}")
+                    } else if cleaned.starts_with("$HOME/") {
+                        format!("{home}/{}", &cleaned[6..])
+                    } else {
+                        cleaned.to_string()
+                    };
+                    return Some(expanded);
+                }
+            }
+        }
+    }
+    None
 }
 
 pub struct AgentExecutor {
@@ -329,8 +366,9 @@ impl AgentExecutor {
         }
     }
 
-    /// Execute any user request: instant direct OS action when simple, OR autonomous live-vision
-    /// multi-step human computer-use loop when complex/visual/conversational!
+    /// Execute any user request: instant direct OS action ONLY for context-free hardware toggles;
+    /// full conversational LLM + live-vision human computer-use loop for everything else when an LLM
+    /// is configured, with full offline conversational fallback when no LLM is configured.
     pub fn execute_request<F>(&mut self, utterance: &str, mut on_progress: F) -> AgentRunResult
     where
         F: FnMut(&str),
@@ -345,7 +383,7 @@ impl AgentExecutor {
             };
         }
 
-        // 1. Fast direct OS actions (zero mouse/LLM overhead when simple & unambiguous!)
+        // 1. Purely context-free hardware toggles (mute, volume, brightness, theme, time) execute instantly
         if let Some(direct) = is_fast_direct_intent(text) {
             on_progress(&format!("Running fast OS action: {}", direct.action));
             let res = self.controller.execute(&direct.action, &direct.params, false);
@@ -358,12 +396,12 @@ impl AgentExecutor {
             };
         }
 
-        // 2. If computer-use & LLM are available, run the live-vision human agent loop!
+        // 2. When an LLM is configured & computer-use is enabled, run the conversational live-vision agent!
         if self.config.computer_use_enabled && self.brain.has_configured_llm() {
             return self.run_autonomous_loop(text, &mut on_progress);
         }
 
-        // 3. Fallback single-turn parse with persistent conversation history
+        // 3. Offline / single-turn conversational fallback (uses persistent history + session_context)
         let history = self
             .memory
             .recent_conversation_turns(self.config.conversation_history_turns);
@@ -394,24 +432,36 @@ impl AgentExecutor {
             format!("{AGENT_SYSTEM_PROMPT}\n\nPERSISTENT USER CONTEXT:\n{ctx_block}")
         };
 
-        // Seed conversation with persistent multi-turn history so follow-ups ("rename that folder to Test5") always work!
+        // Load persistent multi-turn conversation history so follow-ups ("rename that folder to Test5") ALWAYS work!
+        let prior_turns = self.memory.recent_conversation_turns(10);
         let mut messages: Vec<AgentMessage> = Vec::new();
-        for (u, a) in self.memory.recent_conversation_turns(8) {
+        let mut recent_transcript_lines: Vec<String> = Vec::new();
+        for (u, a) in &prior_turns {
             messages.push(AgentMessage {
                 role: "user".into(),
-                text: u,
+                text: u.clone(),
                 frame: None,
             });
             messages.push(AgentMessage {
                 role: "assistant".into(),
-                text: a,
+                text: a.clone(),
                 frame: None,
             });
+            recent_transcript_lines.push(format!("User: {u}\nAssistant: {a}"));
         }
+        let recent_transcript = if recent_transcript_lines.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "RECENT CONVERSATION HISTORY (use this to resolve 'that folder', 'it', etc.):\n{}\n\n",
+                recent_transcript_lines.join("\n")
+            )
+        };
 
         let max_steps = self.config.agent_max_steps.clamp(3, 60);
         let mut last_observation = String::new();
         let mut final_msg = String::new();
+        let mut executed_log: Vec<String> = Vec::new();
         let mut steps_taken = 0usize;
 
         for step in 1..=max_steps {
@@ -447,7 +497,7 @@ impl AgentExecutor {
 
             let step_prompt = if step == 1 {
                 format!(
-                    "USER REQUEST: {goal}\n\nCURRENT LIVE DESKTOP STATE (Step 1/{max_steps}):\n{screen_desc}\n\nDecide the next single JSON action."
+                    "{recent_transcript}USER REQUEST: {goal}\n\nCURRENT LIVE DESKTOP STATE (Step 1/{max_steps}):\n{screen_desc}\n\nDecide the next single JSON action."
                 )
             } else {
                 format!(
@@ -521,6 +571,11 @@ impl AgentExecutor {
             }
 
             last_observation = self.execute_agent_tool(&intent.action, &intent.params, live_frame.as_ref());
+            executed_log.push(format!(
+                "{} -> {}",
+                intent.action,
+                truncate_str(&last_observation, 120)
+            ));
             on_progress(&format!("Step {step}/{max_steps} result: {}", truncate_str(&last_observation, 180)));
 
             // Small human settle pause after GUI actions so the live screen updates before next capture
@@ -546,7 +601,12 @@ impl AgentExecutor {
             );
         }
 
-        self.memory.record_conversation_turn(goal, &final_msg);
+        let stored_reply = if executed_log.is_empty() {
+            final_msg.clone()
+        } else {
+            format!("{} [Actions: {}]", final_msg, executed_log.join("; "))
+        };
+        self.memory.record_conversation_turn(goal, &stored_reply);
         AgentRunResult {
             ok: true,
             action: "agent".into(),
@@ -660,6 +720,14 @@ impl AgentExecutor {
                 match Command::new("bash").args(["-lc", cmd]).output() {
                     Ok(o) => {
                         let rc = o.status.code().unwrap_or(-1);
+                        if rc == 0 {
+                            if let Some(p) = extract_shell_last_path(cmd) {
+                                self.memory.set_context("last_path", &p);
+                                if std::path::Path::new(&p).is_dir() {
+                                    self.memory.set_context("last_folder", &p);
+                                }
+                            }
+                        }
                         let stdout = String::from_utf8_lossy(&o.stdout);
                         let stderr = String::from_utf8_lossy(&o.stderr);
                         let combined = format!("exit_code={rc}\nSTDOUT:\n{}\nSTDERR:\n{}", stdout.trim(), stderr.trim());

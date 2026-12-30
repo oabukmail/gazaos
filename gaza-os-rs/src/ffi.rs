@@ -198,6 +198,22 @@ pub extern "C" fn gaza_clear_chat() {
 }
 
 #[no_mangle]
+pub extern "C" fn gaza_get_chat_history() -> *mut c_char {
+    let mem = MemoryStore::new(None);
+    let turns = mem.recent_conversation_turns(8);
+    if turns.is_empty() {
+        return to_c_string("Ready. Ask Gaza AI anything — it remembers your conversation across turns.");
+    }
+    let mut lines = Vec::new();
+    for (u, a) in turns {
+        // Strip internal [Actions: ...] suffix for clean display in UI
+        let clean_a = a.split(" [Actions:").next().unwrap_or(&a).trim();
+        lines.push(format!("You: {u}\nGaza AI: {clean_a}"));
+    }
+    to_c_string(&lines.join("\n\n"))
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn gaza_get_ollama_status(
     ollama_url: *const c_char,
     ollama_model: *const c_char,

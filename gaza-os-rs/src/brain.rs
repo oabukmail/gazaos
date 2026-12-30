@@ -1121,8 +1121,14 @@ pub fn parse_builtin(text: &str) -> ParsedIntent {
     }
 
     // 14b. Conversational Folder & File Management (works even 100% offline!)
-    // Examples: "create a folder named Test1", "create folder Test1 on desktop", "rename that folder to Test5", "rename Test1 to Test5"
+    // Examples: "create a folder named Test1", "create a folder in home named Test1", "create folder Test1 on desktop", "rename that folder to Test5"
     for pat in [
+        "create a new folder in ",
+        "create a folder in ",
+        "create folder in ",
+        "create a new folder on ",
+        "create a folder on ",
+        "create folder on ",
         "create a new folder named ",
         "create a folder named ",
         "create folder named ",
@@ -1141,7 +1147,19 @@ pub fn parse_builtin(text: &str) -> ParsedIntent {
         if let Some(idx) = low.find(pat) {
             let raw_after = text[idx + pat.len()..].trim();
             let low_after = raw_after.to_lowercase();
-            let (name_raw, location) = if let Some(pos) = low_after.find(" on desktop").or_else(|| low_after.find(" on the desktop")).or_else(|| low_after.find(" in desktop")) {
+            let (name_raw, location) = if pat.ends_with(" in ") || pat.ends_with(" on ") {
+                // e.g. "home named Test1" or "the desktop called Test1"
+                if let Some(npos) = low_after.find(" named ").or_else(|| low_after.find(" called ")) {
+                    let loc = raw_after[..npos]
+                        .trim()
+                        .trim_start_matches("the ")
+                        .trim();
+                    let sep_len = if low_after[npos..].starts_with(" named ") { 7 } else { 8 };
+                    (&raw_after[npos + sep_len..], loc)
+                } else {
+                    (raw_after, "")
+                }
+            } else if let Some(pos) = low_after.find(" on desktop").or_else(|| low_after.find(" on the desktop")).or_else(|| low_after.find(" in desktop")) {
                 (&raw_after[..pos], "desktop")
             } else if let Some(pos) = low_after.find(" in documents") {
                 (&raw_after[..pos], "documents")
@@ -1158,7 +1176,7 @@ pub fn parse_builtin(text: &str) -> ParsedIntent {
                     "create_folder",
                     vec![
                         ("name", Value::String(clean_name)),
-                        ("location", Value::String(location.into())),
+                        ("location", Value::String(location.to_lowercase())),
                     ],
                     "builtin",
                 );
