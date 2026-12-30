@@ -1,4 +1,5 @@
-//! Integration tests for GazaOS native Rust AI (hotword, Claude API, Ollama/OpenAI, OS control, habits & popups).
+//! Integration tests for GazaOS Rust AI: continuous conversation (10s configurable silence timeout),
+//! all-languages support (Arabic/English/etc.), Claude Messages API, OS control, habits & popups.
 
 use std::fs;
 use std::path::PathBuf;
@@ -6,12 +7,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gaza_ai::brain::GazaAIBrain;
 use gaza_ai::config::GazaAIConfig;
-use gaza_ai::daemon::GazaAIDaemon;
+use gaza_ai::daemon::{ConversationState, GazaAIDaemon};
 use gaza_ai::json::Value;
 use gaza_ai::memory::MemoryStore;
 use gaza_ai::os_controller::{is_dangerous_command, OSController};
 use gaza_ai::proactive::ProactiveEngine;
-use gaza_ai::voice::HotwordDetector;
+use gaza_ai::voice::{detect_tts_lang, HotwordDetector};
 
 fn temp_dir(tag: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -28,19 +29,19 @@ fn test_default_hotword_hey_gaza_and_custom_change() {
     let dir = temp_dir("hotword");
     let mut cfg = GazaAIConfig::load(Some(&dir));
     assert_eq!(cfg.hotword, "hey gaza");
+    assert_eq!(cfg.conversation_silence_timeout_seconds, 10);
+    assert_eq!(cfg.speech_language, "auto");
 
     let det = HotwordDetector::new(cfg.clone());
     let m = det.detect("Hey Gaza, open Firefox please");
     assert!(m.matched);
     assert_eq!(m.remainder_command, "open firefox please");
 
-    // Fuzzy tolerance & negative case
     assert!(!det.detect("the weather is sunny today").matched);
     let fuzzy = det.detect("hey gassa switch to dark mode");
     assert!(fuzzy.matched);
     assert!(fuzzy.remainder_command.contains("dark mode"));
 
-    // User changes hotword and persists to config.json
     let updated = cfg.set_hotword("Hey Olive", Some(&dir)).unwrap();
     assert_eq!(updated, "hey olive");
 
@@ -56,7 +57,124 @@ fn test_default_hotword_hey_gaza_and_custom_change() {
 }
 
 #[test]
-fn test_claude_messages_api_payload_parsing_and_provider_switch() {
+fn test_continuous_conversation_and_configurable_10s_silence_timeout() {
+    let dir = temp_dir("continuous");
+    let db = dir.join("memory.db");
+    let mut cfg = GazaAIConfig::load(Some(&dir));
+    cfg.ai_provider = "builtin".into();
+    cfg.save(Some(&dir)).unwrap();
+
+    let mut daemon = GazaAIDaemon::new(Some(dir.clone()), Some(db), true);
+    assert_eq!(daemon.conversation_state, ConversationState::Idle);
+
+    // Before wake word: plain speech is ignored
+    assert!(daemon.process_audio_chunk("open firefox", 100.0).is_none());
+
+    // t=100: Wake with hotword -> enters Active continuous conversation
+    let r1 = daemon
+        .process_audio_chunk("Hey Gaza, open firefox", 100.0)
+        .expect("wake should trigger");
+    assert!(r1.ok);
+    assert_eq!(r1.action, "open_app");
+    assert_eq!(daemon.conversation_state, ConversationState::Active);
+
+    // t=105 (5s later < 10s default): follow-up WITHOUT hotword succeeds!
+    let r2 = daemon
+        .process_audio_chunk("switch to dark mode", 105.0)
+        .expect("follow-up without hotword should execute");
+    assert!(r2.ok);
+    assert_eq!(r2.action, "set_theme");
+    assert_eq!(daemon.conversation_history.len(), 2);
+
+    // t=112 (7s since t=105 < 10s): another follow-up WITHOUT hotword succeeds & resets timer!
+    let r3 = daemon
+        .process_audio_chunk("set volume to 60", 112.0)
+        .expect("second follow-up should execute");
+    assert!(r3.ok);
+    assert_eq!(r3.action, "set_volume");
+
+    // t=123 (11s silence since t=112 >= 10s timeout): conversation expired -> hotword required again!
+    assert!(daemon.process_audio_chunk("open terminal", 123.0).is_none());
+    assert_eq!(daemon.conversation_state, ConversationState::Idle);
+    assert!(daemon.conversation_history.is_empty());
+
+    // t=124: Wake again and change silence timeout to 20s by voice!
+    let r4 = daemon
+        .process_audio_chunk("Hey Gaza, set silence timeout to 20 seconds", 124.0)
+        .expect("should re-wake and update silence timeout");
+    assert!(r4.ok);
+    assert_eq!(r4.action, "set_silence_timeout");
+    assert_eq!(daemon.config.conversation_silence_timeout_seconds, 20);
+    assert_eq!(GazaAIConfig::load(Some(&dir)).conversation_silence_timeout_seconds, 20);
+
+    // t=139 (15s later < new 20s timeout): STILL active without hotword!
+    let r5 = daemon
+        .process_audio_chunk("mute", 139.0)
+        .expect("should remain active at 15s with 20s timeout");
+    assert!(r5.ok);
+    assert_eq!(r5.action, "set_volume");
+
+    // Saying goodbye immediately ends continuous conversation back to Idle
+    let r6 = daemon
+        .process_audio_chunk("goodbye", 142.0)
+        .expect("goodbye should end session");
+    assert_eq!(r6.action, "end_conversation");
+    assert_eq!(daemon.conversation_state, ConversationState::Idle);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_multilingual_arabic_and_all_languages_support() {
+    let dir = temp_dir("multilang");
+    let db = dir.join("memory.db");
+    let mut cfg = GazaAIConfig::load(Some(&dir));
+    cfg.ai_provider = "builtin".into();
+    cfg.save(Some(&dir)).unwrap();
+
+    let mut daemon = GazaAIDaemon::new(Some(dir.clone()), Some(db), true);
+
+    // Wake in Arabic with diacritics and open Firefox
+    let r1 = daemon
+        .process_audio_chunk("يا غَزَّة افتح فايرفوكس", 200.0)
+        .expect("Arabic hotword should wake Gaza AI");
+    assert!(r1.ok);
+    assert_eq!(r1.action, "open_app");
+    assert_eq!(daemon.conversation_state, ConversationState::Active);
+
+    // Follow-up in Arabic WITHOUT hotword (within 10s silence window)
+    let r2 = daemon
+        .process_audio_chunk("الوضع الليلي", 204.0)
+        .expect("Arabic follow-up should switch to dark mode");
+    assert!(r2.ok);
+    assert_eq!(r2.action, "set_theme");
+
+    // Switch mid-conversation to Spanish without hotword
+    let r3 = daemon
+        .process_audio_chunk("modo claro", 208.0)
+        .expect("Spanish follow-up should switch to light mode");
+    assert!(r3.ok);
+    assert_eq!(r3.action, "set_theme");
+
+    // End conversation in Arabic
+    let r4 = daemon
+        .process_audio_chunk("مع السلامة", 211.0)
+        .expect("Arabic goodbye should end conversation");
+    assert_eq!(r4.action, "end_conversation");
+    assert_eq!(daemon.conversation_state, ConversationState::Idle);
+
+    // Script-aware TTS language auto-detection
+    assert_eq!(detect_tts_lang("مرحبا بك في نظام غزة", "auto"), "ar");
+    assert_eq!(detect_tts_lang("こんにちは", "auto"), "ja");
+    assert_eq!(detect_tts_lang("Привет", "auto"), "ru");
+    assert_eq!(detect_tts_lang("Hello GazaOS", "auto"), "en");
+    assert_eq!(detect_tts_lang("Hello", "fr"), "fr");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_claude_multiturn_messages_api_payload_and_provider_switch() {
     let dir = temp_dir("claude");
     let db = dir.join("memory.db");
     let mut cfg = GazaAIConfig::load(Some(&dir));
@@ -67,12 +185,17 @@ fn test_claude_messages_api_payload_parsing_and_provider_switch() {
     mem.set_fact("workspace", "Main repo is ~/dev/gazaos", "user", 1.0);
 
     let brain = GazaAIBrain::new(cfg.clone(), Some(mem.clone()));
-    let payload = brain.build_claude_payload("Open my editor and switch to dark mode");
+    let history = vec![
+        ("open firefox".to_string(), "Opening firefox.".to_string()),
+    ];
+    let payload = brain.build_claude_payload("Now switch to dark mode", &history);
     assert_eq!(payload.get("model").and_then(Value::as_str), Some("claude-sonnet-4-5"));
     let sys = payload.get("system").and_then(Value::as_str).unwrap();
     assert!(sys.contains("Main repo is ~/dev/gazaos"));
+    assert!(sys.contains("ANY human language"));
+    // History (2 messages) + current user turn (1) = 3 messages
+    assert_eq!(payload.get("messages").and_then(Value::as_array).unwrap().len(), 3);
 
-    // Parse an authentic Anthropic Claude Messages API response
     let mock_claude_resp = r#"{
         "id": "msg_01XYZ",
         "type": "message",
@@ -90,7 +213,6 @@ fn test_claude_messages_api_payload_parsing_and_provider_switch() {
     assert_eq!(parsed.action, "set_theme");
     assert_eq!(parsed.params.get("mode").and_then(Value::as_str), Some("dark"));
 
-    // Voice switching provider to Claude
     let mut ctrl = OSController::new(cfg, Some(mem), Some(dir.clone()), true);
     let intent = brain.parse("switch to claude");
     assert_eq!(intent.action, "set_provider");
@@ -134,7 +256,6 @@ fn test_full_os_control_knowledge_and_destructive_confirmation() {
         assert!(res.ok, "Failed executing {text}: {}", res.message);
     }
 
-    // Personal knowledge remember & recall
     let i1 = brain.parse("remember that my coding workspace is in ~/dev/gazaos");
     assert_eq!(i1.action, "remember_fact");
     assert!(ctrl.execute(&i1.action, &i1.params, false).ok);
@@ -145,7 +266,6 @@ fn test_full_os_control_knowledge_and_destructive_confirmation() {
     assert!(r2.ok);
     assert!(r2.message.to_lowercase().contains("gazaos"));
 
-    // Destructive command safety confirmation gate
     assert!(is_dangerous_command("rm -rf /tmp/foo"));
     assert!(!is_dangerous_command("ls -la"));
 
@@ -168,8 +288,7 @@ fn test_behavior_learning_knowledge_synthesis_and_proactive_popups() {
     let cfg = GazaAIConfig::load(Some(&dir));
     let mem = MemoryStore::new(Some(db));
 
-    // Simulate 4 weekdays opening VS Code at 09:05 followed 3 minutes later by Terminal
-    let base_ts = 1_797_843_900.0; // Monday 09:05
+    let base_ts = 1_797_843_900.0;
     for day in 0..4u32 {
         let t_code = base_ts + (day as f64) * 86400.0;
         let t_term = t_code + 180.0;
@@ -190,19 +309,15 @@ fn test_behavior_learning_knowledge_synthesis_and_proactive_popups() {
     let engine = ProactiveEngine::new(cfg, mem.clone());
     let friday_ts = base_ts + 4.0 * 86400.0 + 300.0;
 
-    // Morning habit popup when VS Code isn't running
     let morning = engine.generate_suggestions(Some(friday_ts), Some(9), Some(4), &[], None, None, None);
     assert!(morning.iter().any(|s| s.action == "open_app" && s.params.get("app").and_then(Value::as_str) == Some("vs code")));
 
-    // Co-occurrence workflow popup right after VS Code opens
     let active = vec!["vs code".to_string()];
     let paired = engine.generate_suggestions(Some(friday_ts), Some(9), Some(4), &active, Some("vs code"), None, None);
     assert!(paired.iter().any(|s| s.params.get("app").and_then(Value::as_str) == Some("terminal")));
 
-    // Quiet hours (02:00 AM -> zero popups even with low battery)
     assert!(engine.generate_suggestions(Some(friday_ts), Some(2), Some(4), &[], None, Some(15), None).is_empty());
 
-    // Low battery suggestion respects "Don't Ask Again" mute
     let bat = engine.generate_suggestions(Some(friday_ts), Some(14), Some(4), &[], None, Some(15), None);
     let bat_rule = bat.iter().find(|s| s.rule_id == "ctx:low_battery_dim").expect("expected battery suggestion");
     mem.record_suggestion_feedback(&bat_rule.rule_id, "muted", Some(friday_ts));

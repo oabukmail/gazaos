@@ -1,4 +1,4 @@
-//! Gaza AI CLI (native Rust binary) — voice/text control, Claude/Ollama/Gemini selection, hotword & memory.
+//! Gaza AI CLI (native Rust) — continuous multilingual voice conversation, Claude/Ollama/Gemini, hotword & silence timeout.
 
 use std::collections::BTreeMap;
 use std::env;
@@ -6,19 +6,21 @@ use std::process::ExitCode;
 
 use gaza_ai::brain::GazaAIBrain;
 use gaza_ai::config::GazaAIConfig;
+use gaza_ai::daemon::{ConversationState, GazaAIDaemon};
 use gaza_ai::json::{self, Value};
-use gaza_ai::memory::MemoryStore;
+use gaza_ai::memory::{now_unix_sec, MemoryStore};
 use gaza_ai::os_controller::OSController;
 use gaza_ai::proactive::ProactiveEngine;
-use gaza_ai::voice::SpeechEngine;
 
 fn print_usage() {
     eprintln!(
-        "Gaza AI CLI (Rust)\n\
+        "Gaza AI CLI (Rust Native — Continuous Multilingual Voice Control)\n\
          Usage:\n\
          \tgaza-ai-ctl ask [--yes] <command text>\n\
-         \tgaza-ai-ctl listen\n\
+         \tgaza-ai-ctl listen                         (continuous conversation until silence timeout)\n\
          \tgaza-ai-ctl set-hotword <new wake phrase>\n\
+         \tgaza-ai-ctl set-silence-timeout <seconds>  (default: 10)\n\
+         \tgaza-ai-ctl set-language <auto|ar|en|...>\n\
          \tgaza-ai-ctl set-provider <auto|claude|ollama|openai_compat|builtin>\n\
          \tgaza-ai-ctl remember <fact>\n\
          \tgaza-ai-ctl knowledge\n\
@@ -63,27 +65,65 @@ fn main() -> ExitCode {
             if res.ok { ExitCode::SUCCESS } else { ExitCode::from(1) }
         }
         "listen" => {
-            let speech = SpeechEngine::new(cfg.clone());
-            speech.speak("Listening.");
-            let utterance = speech.listen_once(Some(cfg.command_timeout_seconds));
-            if utterance.is_empty() {
-                println!("No speech detected.");
-                return ExitCode::from(1);
+            // Starts an active continuous conversation immediately (no hotword needed for first turn)
+            // and stays active until silent for conversation_silence_timeout_seconds (default 10s).
+            let mut daemon = GazaAIDaemon::new(None, None, false);
+            daemon.conversation_state = ConversationState::Active;
+            daemon.last_activity_ts = Some(now_unix_sec());
+            daemon.speech.speak("Listening.");
+            println!(
+                "Continuous conversation active (language: {}, silence timeout: {}s)...",
+                daemon.config.speech_language, daemon.config.conversation_silence_timeout_seconds
+            );
+            while daemon.conversation_state == ConversationState::Active {
+                let heard = daemon.speech.listen_once(Some(2));
+                let now = now_unix_sec();
+                if let Some(res) = daemon.process_audio_chunk(&heard, now) {
+                    println!("You: {heard}");
+                    println!("Gaza AI: {}", res.message);
+                    daemon.speech.speak(&res.message);
+                }
             }
-            println!("Heard: {utterance}");
-            let brain = GazaAIBrain::new(cfg.clone(), Some(mem.clone()));
-            let mut ctrl = OSController::new(cfg, Some(mem), None, false);
-            let intent = brain.parse(&utterance);
-            let res = ctrl.execute(&intent.action, &intent.params, false);
-            println!("{}", res.message);
-            speech.speak(&res.message);
-            if res.ok { ExitCode::SUCCESS } else { ExitCode::from(1) }
+            println!("Conversation ended (silence timeout or goodbye).");
+            ExitCode::SUCCESS
         }
         "set-hotword" => {
             let phrase = args[1..].join(" ");
             match cfg.set_hotword(&phrase, None) {
                 Ok(updated) => {
                     println!("Hotword updated to: '{updated}'");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("Error: {e}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+        "set-silence-timeout" => {
+            let Some(secs) = args.get(1).and_then(|s| s.parse::<u64>().ok()) else {
+                eprintln!("Provide timeout in seconds (2..600), e.g. gaza-ai-ctl set-silence-timeout 15");
+                return ExitCode::from(1);
+            };
+            match cfg.set_silence_timeout(secs, None) {
+                Ok(v) => {
+                    println!("Conversation silence timeout updated to {v} seconds.");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("Error: {e}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+        "set-language" => {
+            let Some(lang) = args.get(1) else {
+                eprintln!("Specify 'auto' (all languages) or an ISO code like 'ar', 'en', 'fr', 'es'.");
+                return ExitCode::from(1);
+            };
+            match cfg.set_language(lang, None) {
+                Ok(v) => {
+                    println!("Speech language updated to '{v}'.");
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
@@ -167,9 +207,18 @@ fn main() -> ExitCode {
             let out = json::obj(vec![
                 ("runtime", Value::String("rust-native".into())),
                 ("hotword", Value::String(cfg.hotword.clone())),
+                ("continuous_conversation", Value::Bool(cfg.continuous_conversation)),
+                (
+                    "conversation_silence_timeout_seconds",
+                    Value::Number(cfg.conversation_silence_timeout_seconds as f64),
+                ),
+                ("speech_language", Value::String(cfg.speech_language.clone())),
                 ("ai_provider", Value::String(cfg.ai_provider.clone())),
                 ("claude_model", Value::String(cfg.claude_model.clone())),
-                ("claude_configured", Value::Bool(!cfg.effective_claude_key().is_empty())),
+                (
+                    "claude_configured",
+                    Value::Bool(!cfg.effective_claude_key().is_empty()),
+                ),
                 ("ollama_model", Value::String(cfg.ollama_model.clone())),
                 ("voice_enabled", Value::Bool(cfg.voice_enabled)),
                 ("learning_enabled", Value::Bool(cfg.learning_enabled)),

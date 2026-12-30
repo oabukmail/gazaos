@@ -1,4 +1,4 @@
-//! Gaza AI Control Center (native Rust binary) — Embedded dark/emerald UI on 127.0.0.1 for Claude/Ollama/Gemini, hotword & knowledge.
+//! Gaza AI Control Center (native Rust) — Configure hotword, continuous 10s silence timeout, all languages, Claude/Ollama/Gemini & memory.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -16,12 +16,12 @@ const HTML_UI: &str = r##"<!doctype html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Gaza AI — Voice &amp; Intelligence</title>
+<title>Gaza AI — Continuous Multilingual Voice &amp; Intelligence</title>
 <style>
   :root { --bg:#09161d; --card:#10232d; --border:#1f3d4a; --accent:#10b981; --accent2:#34d399; --text:#f8fafc; --muted:#94a3b8; --danger:#ef4444; }
   * { box-sizing:border-box; font-family:Inter, Ubuntu, system-ui, sans-serif; }
   body { margin:0; background:linear-gradient(160deg,#09161d,#0d2522); color:var(--text); min-height:100vh; padding:28px 16px; }
-  .wrap { max-width:780px; margin:0 auto; display:flex; flex-direction:column; gap:18px; }
+  .wrap { max-width:800px; margin:0 auto; display:flex; flex-direction:column; gap:18px; }
   header { display:flex; align-items:center; justify-content:space-between; }
   h1 { margin:0; font-size:24px; }
   .badge { background:#064e3b; color:var(--accent2); padding:4px 10px; border-radius:999px; font-size:12px; font-weight:600; }
@@ -30,13 +30,13 @@ const HTML_UI: &str = r##"<!doctype html>
   .desc { margin:0; font-size:13px; color:var(--muted); }
   .row { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
   label { display:flex; flex-direction:column; gap:5px; font-size:13px; color:#cbd5e1; }
-  input[type=text], input[type=password], select {
+  input[type=text], input[type=password], input[type=number], select {
     background:#081319; border:1px solid var(--border); color:var(--text);
     padding:9px 11px; border-radius:8px; font-size:14px;
   }
   .checks { display:flex; flex-wrap:wrap; gap:18px; }
   .check { display:flex; align-items:center; gap:8px; font-size:14px; cursor:pointer; }
-  .actions { display:flex; gap:10px; justify-content:flex-end; flex-wrap:wrap; }
+  .actions { display:flex; gap:10px; justify-content:flex-end; flex-wrap:wrap; align-items:center; }
   button {
     border:none; border-radius:8px; padding:9px 16px; font-weight:600; font-size:14px; cursor:pointer;
     background:var(--accent); color:#042019;
@@ -56,16 +56,37 @@ const HTML_UI: &str = r##"<!doctype html>
   <header>
     <div>
       <h1>Gaza AI Control Center</h1>
-      <p class="desc">Native Rust voice assistant • Press <b>Super+Space</b> or say your wake hotword anytime</p>
+      <p class="desc">Continuous all-languages voice control • Say your hotword once, keep talking naturally until silent</p>
     </div>
-    <span class="badge">Rust Native • GazaOS 26.04 LTS</span>
+    <span class="badge">Rust Native • All Languages</span>
   </header>
 
   <section class="card">
-    <h2>Voice &amp; Wake Hotword</h2>
+    <h2>Continuous Voice, Hotword &amp; Languages</h2>
     <div class="row">
-      <label>Wake Hotword (default: "hey gaza")
+      <label>Wake Hotword (default: "hey gaza" / "يا غزة")
         <input id="hotword" type="text" placeholder="hey gaza" />
+      </label>
+      <label>Silence Timeout Before Re-requiring Hotword (seconds)
+        <input id="conversation_silence_timeout_seconds" type="number" min="2" max="600" value="10" />
+      </label>
+    </div>
+    <div class="row">
+      <label>Speech &amp; Response Language
+        <select id="speech_language">
+          <option value="auto">Auto-Detect (All 99+ Languages)</option>
+          <option value="ar">Arabic (العربية)</option>
+          <option value="en">English</option>
+          <option value="fr">French (Français)</option>
+          <option value="es">Spanish (Español)</option>
+          <option value="de">German (Deutsch)</option>
+          <option value="tr">Turkish (Türkçe)</option>
+          <option value="zh">Chinese (中文)</option>
+          <option value="ja">Japanese (日本語)</option>
+          <option value="ru">Russian (Русский)</option>
+          <option value="hi">Hindi (हिन्दी)</option>
+          <option value="ur">Urdu (اردو)</option>
+        </select>
       </label>
       <label>AI Brain Provider
         <select id="ai_provider">
@@ -79,6 +100,7 @@ const HTML_UI: &str = r##"<!doctype html>
     </div>
     <div class="checks">
       <label class="check"><input id="voice_enabled" type="checkbox" /> Always-On Voice Daemon</label>
+      <label class="check"><input id="continuous_conversation" type="checkbox" /> Continuous Conversation Mode</label>
       <label class="check"><input id="tts_enabled" type="checkbox" /> Spoken Voice Feedback (TTS)</label>
       <label class="check"><input id="learning_enabled" type="checkbox" /> Learn Behavior &amp; Habits</label>
       <label class="check"><input id="suggestions_enabled" type="checkbox" /> Show Proactive Popups</label>
@@ -118,9 +140,9 @@ const HTML_UI: &str = r##"<!doctype html>
   </section>
 
   <section class="card">
-    <h2>Try Gaza AI Now</h2>
+    <h2>Try Gaza AI Now (Any Language)</h2>
     <div class="cmdbar">
-      <input id="cmd_input" type="text" placeholder="e.g. open firefox, dark mode, use claude, remember my project is ~/dev" onkeydown="if(event.key==='Enter')runCmd()" />
+      <input id="cmd_input" type="text" placeholder="e.g. open firefox, افتح فايرفوكس, set silence timeout to 15 seconds" onkeydown="if(event.key==='Enter')runCmd()" />
       <button onclick="runCmd()">Run Command</button>
     </div>
     <div id="cmd_out" class="status"></div>
@@ -138,10 +160,10 @@ const HTML_UI: &str = r##"<!doctype html>
 <script>
 async function loadAll() {
   const cfg = await (await fetch('/api/config')).json();
-  for (const id of ['hotword','ai_provider','claude_model','claude_api_key','ollama_model','ollama_url','api_model','api_key']) {
+  for (const id of ['hotword','conversation_silence_timeout_seconds','speech_language','ai_provider','claude_model','claude_api_key','ollama_model','ollama_url','api_model','api_key']) {
     if (cfg[id] !== undefined) document.getElementById(id).value = cfg[id];
   }
-  for (const id of ['voice_enabled','tts_enabled','learning_enabled','suggestions_enabled']) {
+  for (const id of ['voice_enabled','continuous_conversation','tts_enabled','learning_enabled','suggestions_enabled']) {
     document.getElementById(id).checked = !!cfg[id];
   }
   const facts = await (await fetch('/api/knowledge')).json();
@@ -156,6 +178,8 @@ function esc(s){return String(s).replace(/[&<>"]/g,m=>({'&':'&amp;','<':'&lt;','
 async function saveConfig() {
   const body = {
     hotword: document.getElementById('hotword').value,
+    conversation_silence_timeout_seconds: parseInt(document.getElementById('conversation_silence_timeout_seconds').value || '10', 10),
+    speech_language: document.getElementById('speech_language').value,
     ai_provider: document.getElementById('ai_provider').value,
     claude_model: document.getElementById('claude_model').value,
     claude_api_key: document.getElementById('claude_api_key').value,
@@ -164,6 +188,7 @@ async function saveConfig() {
     api_model: document.getElementById('api_model').value,
     api_key: document.getElementById('api_key').value,
     voice_enabled: document.getElementById('voice_enabled').checked,
+    continuous_conversation: document.getElementById('continuous_conversation').checked,
     tts_enabled: document.getElementById('tts_enabled').checked,
     learning_enabled: document.getElementById('learning_enabled').checked,
     suggestions_enabled: document.getElementById('suggestions_enabled').checked
@@ -226,6 +251,15 @@ fn handle_client(mut stream: TcpStream) {
                 if let Some(hw) = val.get("hotword").and_then(Value::as_str) {
                     let _ = cfg.set_hotword(hw, None);
                 }
+                if let Some(secs) = val
+                    .get("conversation_silence_timeout_seconds")
+                    .and_then(Value::as_i64)
+                {
+                    let _ = cfg.set_silence_timeout(secs.clamp(2, 600) as u64, None);
+                }
+                if let Some(lang) = val.get("speech_language").and_then(Value::as_str) {
+                    let _ = cfg.set_language(lang, None);
+                }
                 if let Some(s) = val.get("ai_provider").and_then(Value::as_str) { cfg.ai_provider = s.into(); }
                 if let Some(s) = val.get("claude_model").and_then(Value::as_str) { cfg.claude_model = s.into(); }
                 if let Some(s) = val.get("claude_api_key").and_then(Value::as_str) { cfg.claude_api_key = s.into(); }
@@ -234,6 +268,9 @@ fn handle_client(mut stream: TcpStream) {
                 if let Some(s) = val.get("api_model").and_then(Value::as_str) { cfg.api_model = s.into(); }
                 if let Some(s) = val.get("api_key").and_then(Value::as_str) { cfg.api_key = s.into(); }
                 if let Some(b) = val.get("voice_enabled").and_then(Value::as_bool) { cfg.voice_enabled = b; }
+                if let Some(b) = val.get("continuous_conversation").and_then(Value::as_bool) {
+                    cfg.continuous_conversation = b;
+                }
                 if let Some(b) = val.get("tts_enabled").and_then(Value::as_bool) { cfg.tts_enabled = b; }
                 if let Some(b) = val.get("learning_enabled").and_then(Value::as_bool) { cfg.learning_enabled = b; }
                 if let Some(b) = val.get("suggestions_enabled").and_then(Value::as_bool) { cfg.suggestions_enabled = b; }

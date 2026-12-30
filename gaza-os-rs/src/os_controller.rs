@@ -188,6 +188,8 @@ impl OSController {
             "system_status" => self.act_system_status(),
             "power_action" => self.act_power_action(params, confirmed),
             "change_hotword" => self.act_change_hotword(params),
+            "set_silence_timeout" => self.act_set_silence_timeout(params),
+            "set_language" => self.act_set_language(params),
             "set_provider" => self.act_set_provider(params),
             "remember_fact" => self.act_remember_fact(params),
             "recall_facts" => self.act_recall_facts(params),
@@ -547,6 +549,35 @@ impl OSController {
                 format!("Hotword updated! From now on, say '{updated}' to wake me."),
             ),
             Err(e) => self.err("change_hotword", e),
+        }
+    }
+
+    fn act_set_silence_timeout(&mut self, params: &BTreeMap<String, Value>) -> ActionResult {
+        let secs = params.get("seconds").and_then(Value::as_i64).unwrap_or(10);
+        match self
+            .config
+            .set_silence_timeout(secs.max(0) as u64, self.config_dir.as_deref())
+        {
+            Ok(v) => self.ok(
+                "set_silence_timeout",
+                format!("Continuous conversation silence timeout set to {v} seconds."),
+            ),
+            Err(e) => self.err("set_silence_timeout", e),
+        }
+    }
+
+    fn act_set_language(&mut self, params: &BTreeMap<String, Value>) -> ActionResult {
+        let lang = params.get("language").and_then(Value::as_str).unwrap_or("auto");
+        match self.config.set_language(lang, self.config_dir.as_deref()) {
+            Ok(v) => self.ok(
+                "set_language",
+                if v == "auto" {
+                    "Language set to automatic detection (all languages supported).".into()
+                } else {
+                    format!("Preferred speech language set to '{v}'.")
+                },
+            ),
+            Err(e) => self.err("set_language", e),
         }
     }
 

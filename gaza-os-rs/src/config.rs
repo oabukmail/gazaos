@@ -1,4 +1,4 @@
-//! Persistent GazaOS AI configuration (customizable hotword, Claude, Ollama, OpenAI/Gemini, popups).
+//! Persistent GazaOS AI configuration (customizable hotword, continuous conversation timeout, all languages, Claude/Ollama/Gemini).
 
 use std::env;
 use std::fs;
@@ -14,11 +14,15 @@ pub struct GazaAIConfig {
     pub hotword_aliases: Vec<String>,
     pub hotword_sensitivity: f64,
 
-    // Voice I/O
+    // Continuous conversation & multilingual voice I/O
     pub voice_enabled: bool,
     pub tts_enabled: bool,
+    pub continuous_conversation: bool,
+    pub conversation_silence_timeout_seconds: u64, // Default: 10 seconds (user-configurable)
+    pub conversation_history_turns: usize,
+    pub speech_language: String, // "auto" (all languages auto-detect) or ISO-639-1 code ("ar", "en", "fr", ...)
     pub whisper_bin: String,
-    pub whisper_model_path: String,
+    pub whisper_model_path: String, // Multilingual Whisper model (ggml-base.bin supports 99+ languages)
     pub listen_chunk_seconds: u64,
     pub command_timeout_seconds: u64,
 
@@ -57,13 +61,23 @@ impl Default for GazaAIConfig {
     fn default() -> Self {
         Self {
             hotword: "hey gaza".into(),
-            hotword_aliases: vec!["hey gaza".into(), "hi gaza".into(), "okay gaza".into()],
+            hotword_aliases: vec![
+                "hey gaza".into(),
+                "hi gaza".into(),
+                "okay gaza".into(),
+                "يا غزة".into(),
+                "هاي غزة".into(),
+            ],
             hotword_sensitivity: 0.75,
 
             voice_enabled: true,
             tts_enabled: true,
+            continuous_conversation: true,
+            conversation_silence_timeout_seconds: 10,
+            conversation_history_turns: 12,
+            speech_language: "auto".into(),
             whisper_bin: "whisper-cli".into(),
-            whisper_model_path: "/usr/share/gaza-ai/models/ggml-tiny.en.bin".into(),
+            whisper_model_path: "/usr/share/gaza-ai/models/ggml-base.bin".into(),
             listen_chunk_seconds: 3,
             command_timeout_seconds: 6,
 
@@ -164,6 +178,24 @@ impl GazaAIConfig {
         if let Some(b) = val.get("tts_enabled").and_then(Value::as_bool) {
             cfg.tts_enabled = b;
         }
+        if let Some(b) = val.get("continuous_conversation").and_then(Value::as_bool) {
+            cfg.continuous_conversation = b;
+        }
+        if let Some(n) = val
+            .get("conversation_silence_timeout_seconds")
+            .and_then(Value::as_i64)
+        {
+            cfg.conversation_silence_timeout_seconds = n.clamp(2, 600) as u64;
+        }
+        if let Some(n) = val.get("conversation_history_turns").and_then(Value::as_i64) {
+            cfg.conversation_history_turns = n.clamp(2, 50) as usize;
+        }
+        if let Some(s) = val.get("speech_language").and_then(Value::as_str) {
+            let trimmed = s.trim().to_lowercase();
+            if !trimmed.is_empty() {
+                cfg.speech_language = trimmed;
+            }
+        }
         if let Some(s) = val.get("whisper_bin").and_then(Value::as_str) {
             cfg.whisper_bin = s.to_string();
         }
@@ -215,7 +247,10 @@ impl GazaAIConfig {
         if let Some(b) = val.get("suggestions_enabled").and_then(Value::as_bool) {
             cfg.suggestions_enabled = b;
         }
-        if let Some(n) = val.get("suggestion_check_interval_sec").and_then(Value::as_i64) {
+        if let Some(n) = val
+            .get("suggestion_check_interval_sec")
+            .and_then(Value::as_i64)
+        {
             cfg.suggestion_check_interval_sec = n.max(15) as u64;
         }
         if let Some(n) = val.get("suggestion_cooldown_minutes").and_then(Value::as_i64) {
@@ -249,10 +284,29 @@ impl GazaAIConfig {
             ("hotword_sensitivity", Value::Number(self.hotword_sensitivity)),
             ("voice_enabled", Value::Bool(self.voice_enabled)),
             ("tts_enabled", Value::Bool(self.tts_enabled)),
+            ("continuous_conversation", Value::Bool(self.continuous_conversation)),
+            (
+                "conversation_silence_timeout_seconds",
+                Value::Number(self.conversation_silence_timeout_seconds as f64),
+            ),
+            (
+                "conversation_history_turns",
+                Value::Number(self.conversation_history_turns as f64),
+            ),
+            ("speech_language", Value::String(self.speech_language.clone())),
             ("whisper_bin", Value::String(self.whisper_bin.clone())),
-            ("whisper_model_path", Value::String(self.whisper_model_path.clone())),
-            ("listen_chunk_seconds", Value::Number(self.listen_chunk_seconds as f64)),
-            ("command_timeout_seconds", Value::Number(self.command_timeout_seconds as f64)),
+            (
+                "whisper_model_path",
+                Value::String(self.whisper_model_path.clone()),
+            ),
+            (
+                "listen_chunk_seconds",
+                Value::Number(self.listen_chunk_seconds as f64),
+            ),
+            (
+                "command_timeout_seconds",
+                Value::Number(self.command_timeout_seconds as f64),
+            ),
             ("ai_provider", Value::String(self.ai_provider.clone())),
             ("claude_api_url", Value::String(self.claude_api_url.clone())),
             ("claude_model", Value::String(self.claude_model.clone())),
@@ -263,7 +317,10 @@ impl GazaAIConfig {
             ("api_model", Value::String(self.api_model.clone())),
             ("api_key", Value::String(self.api_key.clone())),
             ("allow_shell_commands", Value::Bool(self.allow_shell_commands)),
-            ("confirm_destructive_actions", Value::Bool(self.confirm_destructive_actions)),
+            (
+                "confirm_destructive_actions",
+                Value::Bool(self.confirm_destructive_actions),
+            ),
             ("learning_enabled", Value::Bool(self.learning_enabled)),
             ("suggestions_enabled", Value::Bool(self.suggestions_enabled)),
             (
@@ -274,7 +331,10 @@ impl GazaAIConfig {
                 "suggestion_cooldown_minutes",
                 Value::Number(self.suggestion_cooldown_minutes as f64),
             ),
-            ("min_habit_occurrences", Value::Number(self.min_habit_occurrences as f64)),
+            (
+                "min_habit_occurrences",
+                Value::Number(self.min_habit_occurrences as f64),
+            ),
             ("quiet_hours_start", Value::Number(self.quiet_hours_start as f64)),
             ("quiet_hours_end", Value::Number(self.quiet_hours_end as f64)),
         ])
@@ -298,7 +358,7 @@ impl GazaAIConfig {
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
-        if cleaned.len() < 2 {
+        if cleaned.chars().count() < 2 {
             return Err("Hotword must be at least 2 characters long.".into());
         }
         self.hotword = cleaned.clone();
@@ -311,6 +371,25 @@ impl GazaAIConfig {
             }
         }
         self.hotword_aliases = aliases;
+        self.save(config_dir)?;
+        Ok(cleaned)
+    }
+
+    pub fn set_silence_timeout(&mut self, seconds: u64, config_dir: Option<&Path>) -> Result<u64, String> {
+        if !(2..=600).contains(&seconds) {
+            return Err("Silence timeout must be between 2 and 600 seconds.".into());
+        }
+        self.conversation_silence_timeout_seconds = seconds;
+        self.save(config_dir)?;
+        Ok(seconds)
+    }
+
+    pub fn set_language(&mut self, lang: &str, config_dir: Option<&Path>) -> Result<String, String> {
+        let cleaned = lang.trim().to_lowercase();
+        if cleaned.is_empty() {
+            return Err("Language cannot be empty (use 'auto' or an ISO code like 'ar', 'en', 'fr').".into());
+        }
+        self.speech_language = cleaned.clone();
         self.save(config_dir)?;
         Ok(cleaned)
     }

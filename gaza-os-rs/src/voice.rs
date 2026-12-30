@@ -1,4 +1,4 @@
-//! Customizable Rust hotword detector (default "hey gaza") & PipeWire/whisper.cpp/espeak-ng voice I/O.
+//! Multilingual customizable hotword detector & PipeWire / Whisper (all languages) / TTS voice engine.
 
 use std::env;
 use std::fs;
@@ -8,13 +8,58 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::config::GazaAIConfig;
 
+/// Normalize Unicode speech text across all languages (strips punctuation & Arabic diacritics/tashkeel).
 pub fn normalize_speech(text: &str) -> String {
-    let cleaned: String = text
-        .to_lowercase()
-        .chars()
-        .map(|c| if c.is_alphanumeric() || c.is_whitespace() { c } else { ' ' })
-        .collect();
+    let mut cleaned = String::with_capacity(text.len());
+    for ch in text.to_lowercase().chars() {
+        // Strip Arabic diacritics (tashkeel) and tatweel
+        if ('\u{064B}'..='\u{065F}').contains(&ch) || ch == '\u{0670}' || ch == '\u{0640}' {
+            continue;
+        }
+        // Normalize common Arabic orthographic variants for reliable voice matching
+        let mapped = match ch {
+            'أ' | 'إ' | 'آ' | 'ٱ' => 'ا',
+            'ة' => 'ه',
+            'ى' => 'ي',
+            c if c.is_alphanumeric() || c.is_whitespace() => c,
+            _ => ' ',
+        };
+        cleaned.push(mapped);
+    }
     cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Infer an espeak-ng / speech-dispatcher language code from Unicode script when speech_language == "auto".
+pub fn detect_tts_lang(text: &str, configured_lang: &str) -> String {
+    let cfg = configured_lang.trim().to_lowercase();
+    if !cfg.is_empty() && cfg != "auto" {
+        return cfg;
+    }
+    for ch in text.chars() {
+        let cp = ch as u32;
+        if (0x0600..=0x06FF).contains(&cp) || (0x0750..=0x077F).contains(&cp) {
+            return "ar".into();
+        }
+        if (0x0400..=0x04FF).contains(&cp) {
+            return "ru".into();
+        }
+        if (0x0370..=0x03FF).contains(&cp) {
+            return "el".into();
+        }
+        if (0x0900..=0x097F).contains(&cp) {
+            return "hi".into();
+        }
+        if (0x3040..=0x30FF).contains(&cp) {
+            return "ja".into();
+        }
+        if (0xAC00..=0xD7AF).contains(&cp) {
+            return "ko".into();
+        }
+        if (0x4E00..=0x9FFF).contains(&cp) {
+            return "zh".into();
+        }
+    }
+    "en".into()
 }
 
 fn similarity_ratio(a: &str, b: &str) -> f64 {
@@ -27,16 +72,13 @@ fn similarity_ratio(a: &str, b: &str) -> f64 {
     if max_len == 0 {
         return 1.0;
     }
-    // Levenshtein distance
     let mut prev: Vec<usize> = (0..=b_chars.len()).collect();
     let mut curr = vec![0usize; b_chars.len() + 1];
     for (i, ac) in a_chars.iter().enumerate() {
         curr[0] = i + 1;
         for (j, bc) in b_chars.iter().enumerate() {
             let cost = if ac == bc { 0 } else { 1 };
-            curr[j + 1] = (prev[j + 1] + 1)
-                .min(curr[j] + 1)
-                .min(prev[j] + cost);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
         }
         std::mem::swap(&mut prev, &mut curr);
     }
@@ -171,7 +213,7 @@ impl SpeechEngine {
         let tmp = env::temp_dir().join(format!("gaza-ai-{nanos}.wav"));
         let sec = duration_sec.max(1).to_string();
 
-        let status = if command_exists("pw-record") {
+        let _status = if command_exists("pw-record") {
             Command::new("timeout")
                 .args([
                     &sec,
@@ -207,7 +249,6 @@ impl SpeechEngine {
             None
         };
 
-        let _ = status;
         if let Ok(meta) = fs::metadata(&tmp) {
             if meta.len() > 1024 {
                 return Some(tmp);
@@ -218,14 +259,21 @@ impl SpeechEngine {
     }
 
     pub fn transcribe_file(&self, wav_path: &Path) -> String {
-        // Native C++/Rust whisper.cpp CLI (offline, zero Python!)
+        // Multilingual whisper.cpp CLI: passes `-l auto` (or user's ISO language) for 99+ languages
         if command_exists(&self.config.whisper_bin)
             && Path::new(&self.config.whisper_model_path).is_file()
         {
+            let lang = if self.config.speech_language.trim().is_empty() {
+                "auto"
+            } else {
+                self.config.speech_language.trim()
+            };
             if let Ok(out) = Command::new(&self.config.whisper_bin)
                 .args([
                     "-m",
                     &self.config.whisper_model_path,
+                    "-l",
+                    lang,
                     "-f",
                     wav_path.to_str().unwrap_or_default(),
                     "--no-timestamps",
@@ -261,15 +309,16 @@ impl SpeechEngine {
         if !self.config.tts_enabled || msg.is_empty() {
             return;
         }
+        let lang = detect_tts_lang(msg, &self.config.speech_language);
         if command_exists("spd-say") {
             let _ = Command::new("spd-say")
-                .args(["-w", msg])
+                .args(["-l", &lang, "-w", msg])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn();
         } else if command_exists("espeak-ng") {
             let _ = Command::new("espeak-ng")
-                .args(["-s", "165", msg])
+                .args(["-v", &lang, "-s", "165", msg])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn();

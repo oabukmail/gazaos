@@ -1,4 +1,4 @@
-//! Multi-threaded Rust Gaza AI Daemon — continuous hotword listener, /proc behavior observer & popups.
+//! Multi-threaded Rust Gaza AI Daemon — continuous multilingual conversation, 10s configurable silence timeout, /proc observer & popups.
 
 use std::collections::HashSet;
 use std::fs;
@@ -14,7 +14,13 @@ use crate::config::GazaAIConfig;
 use crate::memory::{now_unix_sec, MemoryStore};
 use crate::os_controller::{ActionResult, OSController, PendingAction};
 use crate::proactive::ProactiveEngine;
-use crate::voice::{HotwordDetector, SpeechEngine};
+use crate::voice::{normalize_speech, HotwordDetector, SpeechEngine};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConversationState {
+    Idle,
+    Active,
+}
 
 fn tracked_app_name(comm: &str) -> Option<&'static str> {
     match comm {
@@ -31,6 +37,27 @@ fn tracked_app_name(comm: &str) -> Option<&'static str> {
     }
 }
 
+fn is_end_conversation_phrase(transcript: &str) -> bool {
+    let norm = normalize_speech(transcript);
+    matches!(
+        norm.as_str(),
+        "goodbye"
+            | "bye"
+            | "bye gaza"
+            | "go to sleep"
+            | "stop listening"
+            | "thats all"
+            | "that is all"
+            | "end conversation"
+            | "مع السلامه"
+            | "توقف عن الاستماع"
+            | "كفي"
+            | "au revoir"
+            | "adios"
+            | "tschuss"
+    )
+}
+
 pub struct GazaAIDaemon {
     pub config_dir: Option<PathBuf>,
     pub config: GazaAIConfig,
@@ -40,6 +67,9 @@ pub struct GazaAIDaemon {
     pub brain: GazaAIBrain,
     pub controller: OSController,
     pub pending_action: Option<PendingAction>,
+    pub conversation_state: ConversationState,
+    pub last_activity_ts: Option<f64>,
+    pub conversation_history: Vec<(String, String)>,
     last_cfg_mtime: Option<SystemTime>,
 }
 
@@ -60,6 +90,9 @@ impl GazaAIDaemon {
             brain,
             controller: ctrl,
             pending_action: None,
+            conversation_state: ConversationState::Idle,
+            last_activity_ts: None,
+            conversation_history: Vec::new(),
             last_cfg_mtime: None,
         }
     }
@@ -80,58 +113,175 @@ impl GazaAIDaemon {
         self.controller.config = cfg;
     }
 
+    /// Check whether continuous conversation has timed out due to silence >= conversation_silence_timeout_seconds.
+    pub fn expire_if_silent(&mut self, now_sec: f64) -> bool {
+        if self.conversation_state != ConversationState::Active {
+            return false;
+        }
+        let timeout = self.config.conversation_silence_timeout_seconds as f64;
+        if let Some(last) = self.last_activity_ts {
+            if (now_sec - last) >= timeout {
+                self.end_conversation();
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn end_conversation(&mut self) {
+        self.conversation_state = ConversationState::Idle;
+        self.last_activity_ts = None;
+        self.conversation_history.clear();
+        self.pending_action = None;
+    }
+
+    fn record_turn(&mut self, user_text: &str, assistant_reply: &str) {
+        let max_turns = self.config.conversation_history_turns.max(1);
+        self.conversation_history
+            .push((user_text.to_string(), assistant_reply.to_string()));
+        if self.conversation_history.len() > max_turns {
+            let excess = self.conversation_history.len() - max_turns;
+            self.conversation_history.drain(0..excess);
+        }
+    }
+
     pub fn handle_utterance(&mut self, command_text: &str, confirmed: bool) -> ActionResult {
         self.reload_config_if_changed();
-        let low = command_text.trim().to_lowercase();
+        let low = normalize_speech(command_text);
 
         if let Some(pending) = self.pending_action.take() {
-            if matches!(low.as_str(), "yes" | "confirm" | "do it" | "proceed" | "ok" | "okay") {
-                return self.controller.execute(&pending.action, &pending.params, true);
+            if matches!(
+                low.as_str(),
+                "yes" | "confirm" | "do it" | "proceed" | "ok" | "okay" | "نعم" | "تاكيد" | "موافق"
+            ) {
+                let res = self.controller.execute(&pending.action, &pending.params, true);
+                self.record_turn(command_text, &res.message);
+                return res;
             }
-            if matches!(low.as_str(), "no" | "cancel" | "stop" | "abort") {
-                return ActionResult {
+            if matches!(low.as_str(), "no" | "cancel" | "stop" | "abort" | "لا" | "الغاء") {
+                let res = ActionResult {
                     ok: true,
                     message: "Cancelled.".into(),
                     action: "cancel".into(),
                     needs_confirmation: false,
                     pending_action: None,
                 };
+                self.record_turn(command_text, &res.message);
+                return res;
             }
         }
 
-        let intent = self.brain.parse(command_text);
+        let intent = self
+            .brain
+            .parse_with_history(command_text, &self.conversation_history);
         let res = self.controller.execute(&intent.action, &intent.params, confirmed);
         if res.needs_confirmation {
             self.pending_action = res.pending_action.clone();
         }
+        // Keep daemon's own config immediately in sync after voice config updates (hotword/timeout/language/provider)
+        if matches!(
+            intent.action.as_str(),
+            "change_hotword" | "set_silence_timeout" | "set_language" | "set_provider"
+        ) {
+            self.config = self.controller.config.clone();
+            self.detector.reload(self.config.clone());
+            self.speech.config = self.config.clone();
+            self.brain.config = self.config.clone();
+        }
+        self.record_turn(command_text, &res.message);
         res
     }
 
-    pub fn process_transcript(&mut self, transcript: &str) -> Option<ActionResult> {
+    /// Core continuous-conversation state machine step.
+    /// - When Idle: requires the wake hotword (default "hey gaza" / Arabic aliases / user custom phrase).
+    /// - Once awakened: stays Active without requiring the hotword until silent for
+    ///   `conversation_silence_timeout_seconds` (default 10s, user-configurable) or user says goodbye.
+    pub fn process_audio_chunk(&mut self, transcript: &str, now_sec: f64) -> Option<ActionResult> {
         self.reload_config_if_changed();
-        let m = self.detector.detect(transcript);
-        if !m.matched {
+        self.expire_if_silent(now_sec);
+
+        let trimmed = transcript.trim();
+        if trimmed.is_empty() {
             return None;
         }
-        let cmd = if m.remainder_command.is_empty() {
-            self.speech.speak("Yes?");
-            let heard = self.speech.listen_once(Some(self.config.command_timeout_seconds));
-            if heard.is_empty() {
-                return Some(ActionResult {
-                    ok: false,
-                    message: "I didn't catch a command.".into(),
-                    action: "timeout".into(),
-                    needs_confirmation: false,
-                    pending_action: None,
-                });
+
+        let hw_match = self.detector.detect(trimmed);
+
+        match self.conversation_state {
+            ConversationState::Idle => {
+                if !hw_match.matched {
+                    return None;
+                }
+                if self.config.continuous_conversation {
+                    self.conversation_state = ConversationState::Active;
+                    self.last_activity_ts = Some(now_sec);
+                    self.conversation_history.clear();
+                }
+
+                if hw_match.remainder_command.is_empty() {
+                    let wake_res = ActionResult {
+                        ok: true,
+                        message: "Yes, I'm listening.".into(),
+                        action: "wake".into(),
+                        needs_confirmation: false,
+                        pending_action: None,
+                    };
+                    return Some(wake_res);
+                }
+
+                let res = self.handle_utterance(&hw_match.remainder_command, false);
+                if self.config.continuous_conversation {
+                    self.last_activity_ts = Some(now_sec);
+                }
+                Some(res)
             }
-            heard
-        } else {
-            m.remainder_command
-        };
-        let res = self.handle_utterance(&cmd, false);
-        self.speech.speak(&res.message);
-        Some(res)
+            ConversationState::Active => {
+                let effective_cmd = if hw_match.matched {
+                    if hw_match.remainder_command.is_empty() {
+                        self.last_activity_ts = Some(now_sec);
+                        return Some(ActionResult {
+                            ok: true,
+                            message: "I'm still listening.".into(),
+                            action: "wake".into(),
+                            needs_confirmation: false,
+                            pending_action: None,
+                        });
+                    }
+                    hw_match.remainder_command
+                } else {
+                    trimmed.to_string()
+                };
+
+                if self.pending_action.is_none() && is_end_conversation_phrase(&effective_cmd) {
+                    self.end_conversation();
+                    return Some(ActionResult {
+                        ok: true,
+                        message: format!(
+                            "Ending conversation. Say '{}' whenever you need me.",
+                            self.config.hotword
+                        ),
+                        action: "end_conversation".into(),
+                        needs_confirmation: false,
+                        pending_action: None,
+                    });
+                }
+
+                self.last_activity_ts = Some(now_sec);
+                let res = self.handle_utterance(&effective_cmd, false);
+                if !self.config.continuous_conversation {
+                    self.end_conversation();
+                }
+                Some(res)
+            }
+        }
+    }
+
+    pub fn process_transcript(&mut self, transcript: &str) -> Option<ActionResult> {
+        let res = self.process_audio_chunk(transcript, now_unix_sec());
+        if let Some(ref r) = res {
+            self.speech.speak(&r.message);
+        }
+        res
     }
 
     pub fn run_forever(&mut self) {
@@ -140,7 +290,7 @@ impl GazaAIDaemon {
         let obs_cfg_dir = self.config_dir.clone();
         let obs_db = self.memory.db_path.clone();
 
-        // Dedicated OS behavior observer & proactive popup thread (no GIL!)
+        // Dedicated OS behavior observer & proactive popup thread
         thread::spawn(move || {
             let mut seen_apps: HashSet<String> = HashSet::new();
             let mut last_synth = 0.0_f64;
@@ -190,11 +340,17 @@ impl GazaAIDaemon {
                 thread::sleep(Duration::from_secs(2));
                 continue;
             }
-            let transcript = self.speech.listen_once(Some(self.config.listen_chunk_seconds));
-            if !transcript.is_empty() {
-                self.process_transcript(&transcript);
+            let chunk_sec = if self.conversation_state == ConversationState::Active {
+                2
             } else {
-                thread::sleep(Duration::from_millis(300));
+                self.config.listen_chunk_seconds
+            };
+            let transcript = self.speech.listen_once(Some(chunk_sec));
+            let now = now_unix_sec();
+            if let Some(res) = self.process_audio_chunk(&transcript, now) {
+                self.speech.speak(&res.message);
+            } else {
+                thread::sleep(Duration::from_millis(200));
             }
         }
     }
