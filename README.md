@@ -6,11 +6,11 @@ A clean, modern, **Ubuntu 26.04 LTS (`resolute` / Resolute Raccoon)** desktop op
 
 ## Key Features
 
-- **Gaza AI Voice OS Control (`"Hey Gaza"`)** — Always-on local voice assistant (`gaza-ai.service`, `Super+Space` push-to-talk) with a customizable wake hotword (default `"hey gaza"`, changeable by voice or in **Gaza AI Assistant** settings), full OS control (apps, audio, media, brightness, light/dark themes, Wi-Fi/Bluetooth, files, web search, power & shell commands with safety confirmations), pluggable AI brain (**local Ollama**, **Gemini/OpenAI-compatible API**, or **offline built-in engine**), local SQLite **behavior & habit learning**, and non-intrusive **proactive suggestion popups** (`Yes / Not Now / Don't Ask Again`).
+- **Gaza AI Voice OS Control (`"Hey Gaza"`) — 100% Native Rust** — Always-on, low-memory compiled Rust voice daemon (`gaza-ai.service`, `Super+Space` push-to-talk) with a customizable wake hotword (default `"hey gaza"`, changeable by voice or in **Gaza AI Control Center**), full OS control (apps, audio, media, brightness, light/dark themes, Wi-Fi/Bluetooth, files, web search, power & shell commands with safety confirmations), pluggable AI brain (**Anthropic Claude (`claude-sonnet-4-5`)**, **local offline Ollama**, **Gemini/OpenAI-compatible API**, or **zero-dependency offline engine**), local SQLite **behavior & habit learning**, and non-intrusive **proactive suggestion popups** (`Yes / Not Now / Don't Ask Again`).
 - **Ubuntu 26.04 LTS (Resolute Raccoon) Base** — Linux kernel 7.0, modern hardware firmware, Rust-hardened system utilities, and standard security support through 2031.
 - **Refined GNOME 50 Desktop (Wayland-Native)** — Ships GNOME 50 with Ubuntu 26.04's modern GTK4/Libadwaita core apps (`ptyxis` terminal, `loupe` image viewer, `papers` document viewer), adaptive Day & Night wallpapers, `Yaru-sage` emerald/olive accent, floating bottom dock, and Inter & JetBrains Mono typography.
 - **Flatpak + Flathub Pre-Enabled (No Snap)** — `snapd` is APT-pinned to `-10`; Firefox is installed natively from Mozilla's official APT repository; GNOME Software ships with the Flatpak plugin and Flathub pre-configured.
-- **Curated Applications** — Firefox (native `.deb`), LibreOffice, VLC, GIMP, Visual Studio Code (official Microsoft APT repo), GParted, GNOME Tweaks, and the **GazaOS Welcome** GTK4/Libadwaita app.
+- **Curated Applications** — Firefox (native `.deb`), LibreOffice, VLC, GIMP, Visual Studio Code (official Microsoft APT repo), GParted, GNOME Tweaks, and native Rust **GazaOS Welcome** & **Gaza AI Control Center** apps.
 - **Calamares GUI Installer (Qt6 / Wayland-Safe)** — Boot into a full Live desktop session (`Try GazaOS`) and install to disk with UEFI & Legacy BIOS support, ext4/Btrfs/XFS, and optional LUKS full-disk encryption via `/usr/local/bin/gazaos-install`.
 - **Custom Boot Experience** — Custom GRUB2 graphical menu (`branding/grub/gazaos/`) and animated Plymouth boot splash (`branding/plymouth/gazaos/`) with LUKS password dialog support.
 - **Hybrid Bootable ISO + GitHub Actions CI** — Builds a hybrid `x86_64` ISO on `ubuntu-26.04` runners or Docker, bootable on UEFI & BIOS hardware, USB drives, QEMU, and VirtualBox.
@@ -21,10 +21,22 @@ A clean, modern, **Ubuntu 26.04 LTS (`resolute` / Resolute Raccoon)** desktop op
 
 ```text
 gazaos/
+├── gaza-os-rs/                      # 100% Native Rust (zero external crates!) OS AI & Desktop Suite
+│   ├── Cargo.toml                   # Compiles 5 stripped binaries (~500-720 KB each)
+│   ├── src/
+│   │   ├── brain.rs                 # Anthropic Claude Messages API, Ollama, OpenAI/Gemini & offline NLU
+│   │   ├── config.rs                # Customizable hotword ("hey gaza"), provider keys, quiet hours
+│   │   ├── voice.rs                 # Fuzzy hotword matcher, PipeWire mic capture, whisper.cpp, TTS
+│   │   ├── memory.rs                # Local SQLite behavior logger, habit & co-occurrence learner
+│   │   ├── os_controller.rs         # Full GNOME 50 / PipeWire / NetworkManager / shell control + safety gate
+│   │   ├── proactive.rs             # Polite proactive suggestion engine with cooldowns & mute
+│   │   ├── daemon.rs                # Multi-threaded voice listener + /proc behavior observer
+│   │   └── bin/                     # gaza-ai-daemon, gaza-ai-ctl, gaza-ai-popup, gaza-ai-settings, gazaos-welcome
+│   └── tests/integration.rs         # End-to-end Rust tests (Claude API, hotword, OS control, habits, popups)
 ├── config/
 │   ├── os.conf                      # Central OS metadata (Ubuntu 26.04 / resolute), ISO filename
 │   ├── apt/                         # Anti-Snap pin & Mozilla native Firefox pin
-│   └── packages/                    # Curated package lists (base, desktop-gnome, apps, installer)
+│   └── packages/                    # Curated package lists (base, desktop-gnome, apps, ai-voice, installer)
 ├── branding/
 │   ├── os-release / lsb-release     # OS identity files (UBUNTU_CODENAME=resolute)
 │   ├── logo/                        # GazaOS SVG emblem & light wordmark
@@ -36,18 +48,17 @@ gazaos/
 │   ├── settings.conf                # Installer sequence & post-install hooks
 │   ├── branding/gazaos/             # GazaOS installer branding & QML slideshow
 │   └── modules/                     # Partition, users, unpackfs, bootloader, cleanup
-├── rootfs-overlay/usr/local/bin/
-│   ├── gazaos-welcome               # GTK4 / Libadwaita Welcome & Quick Setup app
-│   ├── gazaos-firstboot             # First-boot Flathub + autostart helper
-│   └── gazaos-install               # Wayland-safe Calamares live installer wrapper
+├── rootfs-overlay/
+│   ├── etc/systemd/user/            # Auto-enabled gaza-ai.service
+│   └── usr/local/bin/               # gazaos-firstboot & gazaos-install (Wayland Calamares wrapper)
 ├── scripts/
-│   ├── build-iso.sh                 # End-to-end debootstrap + chroot + ISO builder
+│   ├── build-iso.sh                 # Compiles Rust binaries + debootstrap + chroot + ISO builder
 │   ├── chroot-setup.sh              # System provisioning inside Ubuntu 26.04 chroot
 │   ├── create-bootable-iso.sh       # SquashFS + hybrid UEFI/BIOS xorriso ISO packager
 │   ├── convert-assets.sh            # Renders PNG assets for Plymouth, GRUB2 & Calamares
 │   ├── test-qemu.sh                 # Launches ISO in QEMU/KVM (UEFI/BIOS)
-│   └── validate.sh                  # Static & structural validation suite
-├── docker/Dockerfile                # Reproducible Ubuntu 26.04 ISO builder container
+│   └── validate.sh                  # Static, YAML, XML, and Rust cargo test validation suite
+├── docker/Dockerfile                # Reproducible Ubuntu 26.04 + Rust ISO builder container
 ├── .github/workflows/build-iso.yml  # CI validation + automated ISO build & GitHub Release
 └── Makefile                         # Convenience build/test targets
 ```

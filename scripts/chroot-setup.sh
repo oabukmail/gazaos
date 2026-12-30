@@ -137,28 +137,22 @@ install -Dm644 "${STAGE}/branding/wallpapers/gazaos-wallpapers.xml" /usr/share/g
 install -Dm644 "${STAGE}/branding/gnome/99-gazaos.gschema.override" /usr/share/glib-2.0/schemas/99-gazaos.gschema.override
 glib-compile-schemas /usr/share/glib-2.0/schemas
 
-# GazaOS Welcome app, first-boot script, and Wayland-safe Calamares wrapper
-install -Dm755 "${STAGE}/rootfs-overlay/usr/local/bin/gazaos-welcome" /usr/local/bin/gazaos-welcome
+# GazaOS Welcome app (native Rust), first-boot script, and Wayland-safe Calamares wrapper
+install -Dm755 "${STAGE}/rust-bin/gazaos-welcome" /usr/local/bin/gazaos-welcome
 install -Dm755 "${STAGE}/rootfs-overlay/usr/local/bin/gazaos-firstboot" /usr/local/bin/gazaos-firstboot
 install -Dm755 "${STAGE}/rootfs-overlay/usr/local/bin/gazaos-install" /usr/local/bin/gazaos-install
 install -Dm644 "${STAGE}/branding/gnome/gazaos-welcome.desktop" /usr/share/applications/gazaos-welcome.desktop
 install -Dm644 "${STAGE}/branding/gnome/gazaos-welcome-autostart.desktop" /etc/xdg/autostart/gazaos-welcome.desktop
 
-log "Installing Gaza AI ('Hey Gaza') voice assistant, behavior learner, and systemd user service..."
-mkdir -p /usr/lib/gaza-ai
-cp -a "${STAGE}/rootfs-overlay/usr/lib/gaza-ai/gaza_ai" /usr/lib/gaza-ai/
-install -Dm755 "${STAGE}/rootfs-overlay/usr/local/bin/gaza-ai-daemon" /usr/local/bin/gaza-ai-daemon
-install -Dm755 "${STAGE}/rootfs-overlay/usr/local/bin/gaza-ai-ctl" /usr/local/bin/gaza-ai-ctl
-install -Dm755 "${STAGE}/rootfs-overlay/usr/local/bin/gaza-ai-settings" /usr/local/bin/gaza-ai-settings
-install -Dm755 "${STAGE}/rootfs-overlay/usr/local/bin/gaza-ai-popup" /usr/local/bin/gaza-ai-popup
+log "Installing native Rust Gaza AI ('Hey Gaza' — Claude, Ollama, Gemini) binaries and systemd user service..."
+install -Dm755 "${STAGE}/rust-bin/gaza-ai-daemon" /usr/local/bin/gaza-ai-daemon
+install -Dm755 "${STAGE}/rust-bin/gaza-ai-ctl" /usr/local/bin/gaza-ai-ctl
+install -Dm755 "${STAGE}/rust-bin/gaza-ai-settings" /usr/local/bin/gaza-ai-settings
+install -Dm755 "${STAGE}/rust-bin/gaza-ai-popup" /usr/local/bin/gaza-ai-popup
 install -Dm644 "${STAGE}/branding/gnome/gaza-ai-settings.desktop" /usr/share/applications/gaza-ai-settings.desktop
 install -Dm644 "${STAGE}/rootfs-overlay/etc/systemd/user/gaza-ai.service" /etc/systemd/user/gaza-ai.service
-mkdir -p /etc/systemd/user/default.target.wants
+mkdir -p /etc/systemd/user/default.target.wants /usr/share/gaza-ai/models
 ln -sf /etc/systemd/user/gaza-ai.service /etc/systemd/user/default.target.wants/gaza-ai.service
-
-# Provision isolated offline Speech-to-Text virtualenv (faster-whisper)
-python3 -m venv --system-site-packages /opt/gaza-ai/venv
-/opt/gaza-ai/venv/bin/pip install --no-cache-dir faster-whisper || true
 
 # Live desktop installer shortcut
 install -Dm644 "${STAGE}/branding/gnome/install-gazaos.desktop" /usr/share/applications/install-gazaos.desktop

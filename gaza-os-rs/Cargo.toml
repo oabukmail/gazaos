@@ -1,0 +1,36 @@
+[package]
+name = "gaza-os"
+version = "26.4.1"
+edition = "2021"
+description = "GazaOS 26.04 LTS native Rust voice AI daemon, Claude/Ollama/Gemini brain, behavior learner, proactive popups, and desktop utilities"
+license = "GPL-3.0-or-later"
+
+[lib]
+name = "gaza_ai"
+path = "src/lib.rs"
+
+[[bin]]
+name = "gaza-ai-daemon"
+path = "src/bin/gaza-ai-daemon.rs"
+
+[[bin]]
+name = "gaza-ai-ctl"
+path = "src/bin/gaza-ai-ctl.rs"
+
+[[bin]]
+name = "gaza-ai-popup"
+path = "src/bin/gaza-ai-popup.rs"
+
+[[bin]]
+name = "gaza-ai-settings"
+path = "src/bin/gaza-ai-settings.rs"
+
+[[bin]]
+name = "gazaos-welcome"
+path = "src/bin/gazaos-welcome.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

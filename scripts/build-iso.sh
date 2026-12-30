@@ -22,7 +22,7 @@ if [[ "${EUID}" -ne 0 ]]; then
     exit 1
 fi
 
-REQUIRED_CMDS=(debootstrap mksquashfs xorriso grub-mkstandalone mformat mmd mcopy python3)
+REQUIRED_CMDS=(debootstrap mksquashfs xorriso grub-mkstandalone mformat mmd mcopy cargo python3)
 for cmd in "${REQUIRED_CMDS[@]}"; do
     if ! command -v "${cmd}" >/dev/null 2>&1; then
         err "Missing required host tool: ${cmd}"
@@ -44,10 +44,13 @@ trap unmount_chroot EXIT INT TERM
 log "Building ${OS_PRETTY_NAME} (${ARCH})..."
 mkdir -p "${WORK_DIR}" "${DIST_DIR}"
 
-log "Step 1/5: Generating Plymouth, GRUB2, and Calamares PNG assets..."
+log "Step 1/6: Generating Plymouth, GRUB2, and Calamares PNG assets..."
 python3 "${SCRIPT_DIR}/convert-assets.sh"
 
-log "Step 2/5: Bootstrapping Ubuntu ${UBUNTU_RELEASE} (${ARCH}) base rootfs..."
+log "Step 2/6: Compiling native Rust GazaOS binaries (gaza-ai & gazaos-welcome)..."
+cargo build --release --manifest-path "${ROOT_DIR}/gaza-os-rs/Cargo.toml"
+
+log "Step 3/6: Bootstrapping Ubuntu ${UBUNTU_RELEASE} (${ARCH}) base rootfs..."
 if [[ -d "${CHROOT_DIR}" ]]; then
     unmount_chroot
     rm -rf "${CHROOT_DIR}"
@@ -62,14 +65,17 @@ debootstrap \
     "${CHROOT_DIR}" \
     "${UBUNTU_MIRROR}"
 
-log "Step 3/5: Staging GazaOS configs, branding, Calamares, and overlay into chroot..."
+log "Step 4/6: Staging GazaOS configs, branding, Calamares, overlay, and Rust binaries into chroot..."
 STAGE_DIR="${CHROOT_DIR}/tmp/gazaos-build"
-mkdir -p "${STAGE_DIR}"
+mkdir -p "${STAGE_DIR}/rust-bin"
 cp -a "${ROOT_DIR}/config" "${STAGE_DIR}/"
 cp -a "${ROOT_DIR}/branding" "${STAGE_DIR}/"
 cp -a "${ROOT_DIR}/calamares" "${STAGE_DIR}/"
 cp -a "${ROOT_DIR}/rootfs-overlay" "${STAGE_DIR}/"
 cp -a "${SCRIPT_DIR}/chroot-setup.sh" "${STAGE_DIR}/chroot-setup.sh"
+for bin in gaza-ai-daemon gaza-ai-ctl gaza-ai-popup gaza-ai-settings gazaos-welcome; do
+    cp -a "${ROOT_DIR}/gaza-os-rs/target/release/${bin}" "${STAGE_DIR}/rust-bin/${bin}"
+done
 chmod +x "${STAGE_DIR}/chroot-setup.sh"
 
 # DNS resolution inside chroot
@@ -82,7 +88,7 @@ mount -t proc proc "${CHROOT_DIR}/proc"
 mount -t sysfs sysfs "${CHROOT_DIR}/sys"
 mount --bind /run "${CHROOT_DIR}/run"
 
-log "Step 4/5: Running GazaOS chroot system setup..."
+log "Step 5/6: Running GazaOS chroot system setup..."
 chroot "${CHROOT_DIR}" /usr/bin/env -i \
     HOME=/root \
     TERM="${TERM:-xterm-256color}" \
@@ -94,7 +100,7 @@ chroot "${CHROOT_DIR}" /usr/bin/env -i \
 unmount_chroot
 rm -rf "${STAGE_DIR}"
 
-log "Step 5/5: Packaging SquashFS and creating hybrid UEFI/BIOS bootable ISO..."
+log "Step 6/6: Packaging SquashFS and creating hybrid UEFI/BIOS bootable ISO..."
 export WORK_DIR CHROOT_DIR ISO_DIR DIST_DIR
 "${SCRIPT_DIR}/create-bootable-iso.sh"
 

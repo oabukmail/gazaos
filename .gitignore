@@ -1,5 +1,6 @@
 work/
 dist/
+gaza-os-rs/target/
 *.iso
 *.sha256
 *.qcow2

@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# GazaOS Static & Structural Validation Suite
-# Validates shell scripts, Python code, YAML/Calamares configs, XML, desktop entries, and branding assets.
+# GazaOS Static, Structural & Native Rust Validation Suite
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -13,7 +12,7 @@ FAIL=0
 ok()   { echo -e "  \033[1;32m[PASS]\033[0m $*"; PASS=$((PASS + 1)); }
 fail() { echo -e "  \033[1;31m[FAIL]\033[0m $*"; FAIL=$((FAIL + 1)); }
 
-echo "=== GazaOS Build System Validation ==="
+echo "=== GazaOS Build System & Rust AI Validation ==="
 
 PY_BIN="python3"
 if ! python3 -c "import yaml" 2>/dev/null && /usr/bin/python3 -c "import yaml" 2>/dev/null; then
@@ -29,7 +28,6 @@ for shfile in \
     "${ROOT_DIR}/scripts/validate.sh" \
     "${ROOT_DIR}/rootfs-overlay/usr/local/bin/gazaos-firstboot" \
     "${ROOT_DIR}/rootfs-overlay/usr/local/bin/gazaos-install" \
-    "${ROOT_DIR}/rootfs-overlay/usr/local/bin/gaza-ai-daemon" \
     "${ROOT_DIR}/config/os.conf"; do
     if bash -n "${shfile}"; then
         ok "bash -n: ${shfile#"${ROOT_DIR}"/}"
@@ -38,21 +36,12 @@ for shfile in \
     fi
 done
 
-echo "[2/8] Checking Python script & Gaza AI package syntax..."
-for pyfile in \
-    "${ROOT_DIR}/scripts/convert-assets.sh" \
-    "${ROOT_DIR}/rootfs-overlay/usr/local/bin/gazaos-welcome" \
-    "${ROOT_DIR}/rootfs-overlay/usr/local/bin/gaza-ai-ctl" \
-    "${ROOT_DIR}/rootfs-overlay/usr/local/bin/gaza-ai-settings" \
-    "${ROOT_DIR}/rootfs-overlay/usr/local/bin/gaza-ai-popup" \
-    "${ROOT_DIR}/rootfs-overlay/usr/lib/gaza-ai/gaza_ai"/*.py \
-    "${ROOT_DIR}/tests/test_gaza_ai.py"; do
-    if "${PY_BIN}" -m py_compile "${pyfile}"; then
-        ok "py_compile: ${pyfile#"${ROOT_DIR}"/}"
-    else
-        fail "py_compile failed: ${pyfile#"${ROOT_DIR}"/}"
-    fi
-done
+echo "[2/8] Checking build-time asset script syntax..."
+if "${PY_BIN}" -m py_compile "${ROOT_DIR}/scripts/convert-assets.sh"; then
+    ok "py_compile: scripts/convert-assets.sh"
+else
+    fail "py_compile failed: scripts/convert-assets.sh"
+fi
 
 echo "[3/8] Validating Calamares YAML configs & module references..."
 if "${PY_BIN}" - "${ROOT_DIR}" <<'PYEOF'
@@ -75,7 +64,6 @@ for yf in sorted(yaml_files):
     except Exception as e:
         errors.append(f"Invalid YAML {yf}: {e}")
 
-# Verify branding assets referenced in branding.desc exist
 branding_desc = yaml.safe_load((root / "calamares/branding/gazaos/branding.desc").read_text(encoding="utf-8"))
 branding_dir = root / "calamares/branding/gazaos"
 for key, img in branding_desc.get("images", {}).items():
@@ -85,7 +73,6 @@ slideshow = branding_desc.get("slideshow")
 if slideshow and not (branding_dir / slideshow).exists():
     errors.append(f"Missing Calamares slideshow: {branding_dir / slideshow}")
 
-# Verify custom shellprocess instance config exists
 settings = yaml.safe_load((root / "calamares/settings.conf").read_text(encoding="utf-8"))
 for inst in settings.get("instances", []):
     cfg = inst.get("config")
@@ -122,7 +109,7 @@ else
     fail "XML/SVG parsing failed"
 fi
 
-echo "[5/8] Checking branding images, Plymouth/GRUB themes & Gaza AI service..."
+echo "[5/8] Checking branding images, Plymouth/GRUB themes & Rust Gaza AI service..."
 REQUIRED_ASSETS=(
     "branding/wallpapers/gazaos-day.jpg"
     "branding/wallpapers/gazaos-night.jpg"
@@ -141,6 +128,7 @@ REQUIRED_ASSETS=(
     "branding/os-release"
     "branding/lsb-release"
     "rootfs-overlay/etc/systemd/user/gaza-ai.service"
+    "gaza-os-rs/Cargo.toml"
 )
 for asset in "${REQUIRED_ASSETS[@]}"; do
     if [[ -s "${ROOT_DIR}/${asset}" ]]; then
@@ -174,11 +162,11 @@ for dfile in "${ROOT_DIR}"/branding/gnome/*.desktop; do
     fi
 done
 
-echo "[8/8] Running Gaza AI unit & integration tests..."
-if "${PY_BIN}" -m unittest discover -s "${ROOT_DIR}/tests" -v; then
-    ok "Gaza AI test suite passed"
+echo "[8/8] Building & testing native Rust GazaOS suite (cargo test)..."
+if cargo test --manifest-path "${ROOT_DIR}/gaza-os-rs/Cargo.toml"; then
+    ok "Rust Gaza AI & Welcome test suite passed"
 else
-    fail "Gaza AI test suite failed"
+    fail "Rust cargo test failed"
 fi
 
 echo ""

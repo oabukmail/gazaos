@@ -5,6 +5,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bash \
     ca-certificates \
+    cargo \
     curl \
     debootstrap \
     dosfstools \
@@ -18,7 +19,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 \
     python3-pil \
     python3-yaml \
+    rustc \
     squashfs-tools \
+    sqlite3 \
     xorriso \
     && rm -rf /var/lib/apt/lists/*
 

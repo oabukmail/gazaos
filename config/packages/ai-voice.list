@@ -1,13 +1,11 @@
-# GazaOS AI Voice Control, Offline Speech, Media & Proactive Popup Stack
-python3-venv
-python3-pip
-python3-numpy
+# GazaOS Native Rust AI Voice Control, SQLite Memory, Media & Popup Stack (Zero Python!)
 sqlite3
+curl
 pipewire-bin
 alsa-utils
-ffmpeg
 espeak-ng
 speech-dispatcher
 playerctl
 brightnessctl
+zenity
 libnotify-bin

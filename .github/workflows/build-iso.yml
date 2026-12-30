@@ -22,21 +22,21 @@ permissions:
 
 jobs:
   validate:
-    name: Validate Configs, Scripts & Assets
+    name: Validate Configs, Scripts & Rust Gaza AI Tests
     runs-on: ubuntu-26.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install validation tools
+      - name: Install validation & Rust tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y shellcheck python3-yaml python3-pil desktop-file-utils libxml2-utils
+          sudo apt-get install -y shellcheck python3-yaml python3-pil desktop-file-utils libxml2-utils sqlite3 rustc cargo
 
-      - name: Run GazaOS validation suite
+      - name: Run GazaOS validation & Rust test suite
         run: |
           ./scripts/validate.sh
-          shellcheck -e SC1091 scripts/build-iso.sh scripts/chroot-setup.sh scripts/create-bootable-iso.sh scripts/test-qemu.sh scripts/validate.sh rootfs-overlay/usr/local/bin/gazaos-firstboot rootfs-overlay/usr/local/bin/gazaos-install rootfs-overlay/usr/local/bin/gaza-ai-daemon
+          shellcheck -e SC1091 scripts/build-iso.sh scripts/chroot-setup.sh scripts/create-bootable-iso.sh scripts/test-qemu.sh scripts/validate.sh rootfs-overlay/usr/local/bin/gazaos-firstboot rootfs-overlay/usr/local/bin/gazaos-install
 
   build-iso:
     name: Build Bootable GazaOS 26.04 LTS ISO
@@ -53,10 +53,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install ISO build toolchain
+      - name: Install ISO & Rust build toolchain
         run: |
           sudo apt-get update
           sudo apt-get install -y \
+            cargo \
+            rustc \
+            sqlite3 \
             debootstrap \
             squashfs-tools \
             xorriso \
