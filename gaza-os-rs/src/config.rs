@@ -49,9 +49,11 @@ pub struct GazaAIConfig {
     pub ollama_url: String,
     pub ollama_model: String,
 
-    // Safety & execution
+    // Safety, autonomous live-screen human control & execution
     pub allow_shell_commands: bool,
     pub confirm_destructive_actions: bool,
+    pub computer_use_enabled: bool,
+    pub agent_max_steps: usize,
 
     // Behavior learning & proactive suggestion popups
     pub learning_enabled: bool,
@@ -107,6 +109,8 @@ impl Default for GazaAIConfig {
 
             allow_shell_commands: true,
             confirm_destructive_actions: true,
+            computer_use_enabled: true,
+            agent_max_steps: 25,
 
             learning_enabled: true,
             suggestions_enabled: true,
@@ -269,6 +273,12 @@ impl GazaAIConfig {
         if let Some(b) = val.get("confirm_destructive_actions").and_then(Value::as_bool) {
             cfg.confirm_destructive_actions = b;
         }
+        if let Some(b) = val.get("computer_use_enabled").and_then(Value::as_bool) {
+            cfg.computer_use_enabled = b;
+        }
+        if let Some(n) = val.get("agent_max_steps").and_then(Value::as_i64) {
+            cfg.agent_max_steps = n.clamp(3, 60) as usize;
+        }
         if let Some(b) = val.get("learning_enabled").and_then(Value::as_bool) {
             cfg.learning_enabled = b;
         }
@@ -356,6 +366,8 @@ impl GazaAIConfig {
                 "confirm_destructive_actions",
                 Value::Bool(self.confirm_destructive_actions),
             ),
+            ("computer_use_enabled", Value::Bool(self.computer_use_enabled)),
+            ("agent_max_steps", Value::Number(self.agent_max_steps as f64)),
             ("learning_enabled", Value::Bool(self.learning_enabled)),
             ("suggestions_enabled", Value::Bool(self.suggestions_enabled)),
             (

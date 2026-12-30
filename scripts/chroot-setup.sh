@@ -144,15 +144,25 @@ install -Dm755 "${STAGE}/rootfs-overlay/usr/local/bin/gazaos-install" /usr/local
 install -Dm644 "${STAGE}/branding/gnome/gazaos-welcome.desktop" /usr/share/applications/gazaos-welcome.desktop
 install -Dm644 "${STAGE}/branding/gnome/gazaos-welcome-autostart.desktop" /etc/xdg/autostart/gazaos-welcome.desktop
 
-log "Installing native Rust Gaza AI ('Hey Gaza' — Claude, Ollama, Gemini) binaries and systemd user service..."
+log "Installing native Rust Gaza AI ('Hey Gaza' — Live Vision, Human Input, Claude 5.6, Gemini 4, GPT-6, Ollama)..."
 install -Dm755 "${STAGE}/rust-bin/gaza-ai-daemon" /usr/local/bin/gaza-ai-daemon
 install -Dm755 "${STAGE}/rust-bin/gaza-ai-ctl" /usr/local/bin/gaza-ai-ctl
 install -Dm755 "${STAGE}/rust-bin/gaza-ai-settings" /usr/local/bin/gaza-ai-settings
 install -Dm755 "${STAGE}/rust-bin/gaza-ai-popup" /usr/local/bin/gaza-ai-popup
+install -Dm755 "${STAGE}/rust-bin/gaza-inputd" /usr/local/bin/gaza-inputd
 install -Dm644 "${STAGE}/branding/gnome/gaza-ai-settings.desktop" /usr/share/applications/gaza-ai-settings.desktop
 install -Dm644 "${STAGE}/rootfs-overlay/etc/systemd/user/gaza-ai.service" /etc/systemd/user/gaza-ai.service
+install -Dm644 "${STAGE}/rootfs-overlay/etc/systemd/system/gaza-inputd.service" /etc/systemd/system/gaza-inputd.service
+install -Dm644 "${STAGE}/rootfs-overlay/etc/modules-load.d/gazaos-uinput.conf" /etc/modules-load.d/gazaos-uinput.conf
+install -Dm644 "${STAGE}/rootfs-overlay/etc/udev/rules.d/80-gazaos-uinput.rules" /etc/udev/rules.d/80-gazaos-uinput.rules
 mkdir -p /etc/systemd/user/default.target.wants /usr/share/gaza-ai/models
 ln -sf /etc/systemd/user/gaza-ai.service /etc/systemd/user/default.target.wants/gaza-ai.service
+
+# Built-in GNOME 50 Live Vision & Desktop Agent system extension (zero popups/flashes)
+install -Dm644 "${STAGE}/rootfs-overlay/usr/share/gnome-shell/extensions/gaza-agent@gazaos.org/metadata.json" \
+    /usr/share/gnome-shell/extensions/gaza-agent@gazaos.org/metadata.json
+install -Dm644 "${STAGE}/rootfs-overlay/usr/share/gnome-shell/extensions/gaza-agent@gazaos.org/extension.js" \
+    /usr/share/gnome-shell/extensions/gaza-agent@gazaos.org/extension.js
 
 # Live desktop installer shortcut
 install -Dm644 "${STAGE}/branding/gnome/install-gazaos.desktop" /usr/share/applications/install-gazaos.desktop
@@ -181,7 +191,7 @@ mkdir -p /etc/calamares
 cp -a "${STAGE}/calamares/." /etc/calamares/
 
 log "Enabling core system services..."
-systemctl enable NetworkManager.service gdm.service ufw.service avahi-daemon.service bluetooth.service cups.service || true
+systemctl enable NetworkManager.service gdm.service ufw.service avahi-daemon.service bluetooth.service cups.service gaza-inputd.service || true
 
 log "Regenerating initramfs with Casper + GazaOS Plymouth splash..."
 update-initramfs -u -k all

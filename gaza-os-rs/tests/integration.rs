@@ -373,3 +373,142 @@ fn test_behavior_learning_knowledge_synthesis_and_proactive_popups() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_conversational_folder_create_and_rename_follow_up() {
+    let dir = temp_dir("conv_folder");
+    let db = dir.join("memory.db");
+    let mut cfg = GazaAIConfig::load(Some(&dir));
+    cfg.ai_provider = "builtin".into();
+    cfg.save(Some(&dir)).unwrap();
+
+    let mem = MemoryStore::new(Some(db));
+    let mut exec = gaza_ai::agent::AgentExecutor::new(cfg, mem.clone(), false);
+
+    // Turn 1: "create a folder named <dir>/Test1"
+    let test1 = dir.join("Test1");
+    let r1 = exec.execute_request(
+        &format!("create a folder named {}", test1.display()),
+        |_| {},
+    );
+    assert!(r1.ok, "create_folder failed: {}", r1.message);
+    assert_eq!(r1.action, "create_folder");
+    assert!(test1.is_dir(), "Test1 should exist on disk");
+
+    // Turn 2: "rename that folder to Test5" (conversational pronoun resolution via SQLite memory!)
+    let r2 = exec.execute_request("rename that folder to Test5", |_| {});
+    assert!(r2.ok, "rename_path failed: {}", r2.message);
+    assert_eq!(r2.action, "rename_path");
+    let test5 = dir.join("Test5");
+    assert!(!test1.exists(), "Test1 should no longer exist");
+    assert!(test5.is_dir(), "Test5 should exist on disk");
+
+    // Turn 3: "rename it to Test9" (chained conversational follow-up!)
+    let r3 = exec.execute_request("rename it to Test9", |_| {});
+    assert!(r3.ok, "second rename failed: {}", r3.message);
+    let test9 = dir.join("Test9");
+    assert!(test9.is_dir(), "Test9 should exist on disk");
+
+    // Verify persistent conversation turns stored in SQLite
+    let turns = mem.recent_conversation_turns(10);
+    assert_eq!(turns.len(), 3);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_multimodal_vision_payloads_human_input_and_agent_routing() {
+    use gaza_ai::agent::{is_fast_direct_intent, scale_image_to_screen, AgentExecutor};
+    use gaza_ai::brain::AgentMessage;
+    use gaza_ai::input::{ascii_char_to_key, key_name_to_code, normalize_abs};
+    use gaza_ai::vision::{base64_encode, CapturedFrame, DesktopState};
+    use std::collections::BTreeMap;
+
+    assert_eq!(base64_encode(b"GazaOS"), "R2F6YU9T");
+
+    // Coordinate normalization (0..32767) & scaling between resized vision JPEG and real monitor
+    assert_eq!(normalize_abs(960, 540, 1920, 1080), (16384, 16384));
+    assert_eq!(key_name_to_code("ctrl"), Some(29));
+    assert_eq!(key_name_to_code("enter"), Some(28));
+    assert_eq!(key_name_to_code("super"), Some(125));
+    assert_eq!(ascii_char_to_key('A'), Some((30, true)));
+    assert_eq!(ascii_char_to_key('a'), Some((30, false)));
+
+    let frame = CapturedFrame {
+        image_base64: base64_encode(b"fakejpeg"),
+        mime_type: "image/jpeg".into(),
+        image_width: 1280,
+        image_height: 720,
+        desktop: DesktopState {
+            screen_width: 1920,
+            screen_height: 1080,
+            cursor_x: 640,
+            cursor_y: 360,
+            focused_title: "Blender".into(),
+            focused_class: "blender".into(),
+            windows_summary: "- blender: \"Blender\" (0,0 1920x1080) [FOCUSED]".into(),
+        },
+    };
+    assert_eq!(scale_image_to_screen(640, 360, Some(&frame)), (960, 540, 1920, 1080));
+
+    // Verify fast-path vs autonomous live-vision routing
+    assert!(is_fast_direct_intent("set volume to 60").is_some());
+    assert!(is_fast_direct_intent("create a folder named Test1").is_some());
+    assert!(is_fast_direct_intent("rename that folder to Test5").is_some());
+    assert!(is_fast_direct_intent("search for google chrome and install it").is_none());
+    assert!(is_fast_direct_intent("open blender and create a 3D house").is_none());
+    assert!(is_fast_direct_intent("click the download button").is_none());
+
+    // Verify multimodal payloads across all 4 providers
+    let dir = temp_dir("vision_api");
+    let db = dir.join("memory.db");
+    let cfg = GazaAIConfig::load(Some(&dir));
+    let mem = MemoryStore::new(Some(db));
+    let brain = GazaAIBrain::new(cfg.clone(), Some(mem.clone()));
+    let msgs = vec![AgentMessage {
+        role: "user".into(),
+        text: "What is on screen?".into(),
+        frame: Some(frame.clone()),
+    }];
+
+    let claude_p = brain.build_claude_vision_payload("sys", &msgs);
+    assert!(claude_p.to_json_string().contains("\"type\":\"image\""));
+
+    let gemini_p = brain.build_gemini_native_payload("sys", &msgs);
+    assert!(gemini_p.to_json_string().contains("\"inlineData\""));
+    let mock_gemini = r#"{
+        "candidates": [{
+            "content": {
+                "parts": [
+                    {"thought": true, "text": "thinking..."},
+                    {"text": "{\"thought\": \"Clicking Blender viewport\", \"action\": \"mouse_click\", \"params\": {\"x\": 640, \"y\": 360, \"button\": \"left\"}}"}
+                ]
+            }
+        }]
+    }"#;
+    let parsed_g = brain.parse_gemini_native_response(mock_gemini).expect("Gemini native response should parse");
+    assert_eq!(parsed_g.action, "mouse_click");
+    assert_eq!(parsed_g.params.get("_thought").and_then(Value::as_str), Some("Clicking Blender viewport"));
+
+    let openai_p = brain.build_openai_vision_payload("gpt-6.2-sol", "sys", &msgs);
+    assert!(openai_p.to_json_string().contains("data:image/jpeg;base64,"));
+
+    let ollama_p = brain.build_ollama_vision_payload("sys", &msgs);
+    let ollama_str = ollama_p.to_json_string();
+    assert!(ollama_str.contains("\"think\":false"));
+    assert!(ollama_str.contains("\"images\""));
+
+    // Verify dry-run execution of live human GUI & safety-gated shell tools
+    let mut exec = AgentExecutor::new(cfg, mem, true);
+    let mut click_p = BTreeMap::new();
+    click_p.insert("x".into(), Value::Number(640.0));
+    click_p.insert("y".into(), Value::Number(360.0));
+    let click_out = exec.execute_agent_tool("mouse_click", &click_p, Some(&frame));
+    assert!(click_out.contains("960") && click_out.contains("540"));
+
+    let mut bad_shell = BTreeMap::new();
+    bad_shell.insert("command".into(), Value::String("rm -rf /".into()));
+    assert!(exec.execute_agent_tool("run_shell", &bad_shell, None).contains("Blocked"));
+
+    let _ = fs::remove_dir_all(&dir);
+}

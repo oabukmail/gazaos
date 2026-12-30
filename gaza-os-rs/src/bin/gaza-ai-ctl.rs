@@ -4,20 +4,23 @@ use std::collections::BTreeMap;
 use std::env;
 use std::process::ExitCode;
 
-use gaza_ai::brain::GazaAIBrain;
+use gaza_ai::agent::AgentExecutor;
 use gaza_ai::config::GazaAIConfig;
 use gaza_ai::daemon::{ConversationState, GazaAIDaemon};
 use gaza_ai::json::{self, Value};
 use gaza_ai::memory::{now_unix_sec, MemoryStore};
 use gaza_ai::os_controller::OSController;
 use gaza_ai::proactive::ProactiveEngine;
+use gaza_ai::vision::request_agent_stop;
 
 fn print_usage() {
     eprintln!(
-        "Gaza AI CLI (Rust Native — Continuous Multilingual Voice Control)\n\
+        "Gaza AI CLI (Rust Native — Continuous Multilingual Voice & Live Screen Computer-Use)\n\
          Usage:\n\
-         \tgaza-ai-ctl ask [--yes] <command text>\n\
+         \tgaza-ai-ctl ask <command or multi-step goal>\n\
          \tgaza-ai-ctl listen                         (continuous conversation until silence timeout)\n\
+         \tgaza-ai-ctl stop                           (immediately stop running live screen agent)\n\
+         \tgaza-ai-ctl clear-chat                     (reset conversational memory)\n\
          \tgaza-ai-ctl set-hotword <new wake phrase>\n\
          \tgaza-ai-ctl set-silence-timeout <seconds>  (default: 10)\n\
          \tgaza-ai-ctl set-language <auto|ar|en|...>\n\
@@ -43,12 +46,9 @@ fn main() -> ExitCode {
 
     match cmd {
         "ask" => {
-            let mut auto_yes = false;
             let mut parts = Vec::new();
             for a in &args[1..] {
-                if a == "--yes" || a == "-y" {
-                    auto_yes = true;
-                } else {
+                if a != "--yes" && a != "-y" {
                     parts.push(a.as_str());
                 }
             }
@@ -57,12 +57,22 @@ fn main() -> ExitCode {
                 eprintln!("Missing command text.");
                 return ExitCode::from(1);
             }
-            let brain = GazaAIBrain::new(cfg.clone(), Some(mem.clone()));
-            let mut ctrl = OSController::new(cfg, Some(mem), None, false);
-            let intent = brain.parse(&utterance);
-            let res = ctrl.execute(&intent.action, &intent.params, auto_yes);
+            let mut exec = AgentExecutor::new(cfg, mem, false);
+            let res = exec.execute_request(&utterance, |step| {
+                eprintln!("[Gaza AI] {step}");
+            });
             println!("{}", res.message);
             if res.ok { ExitCode::SUCCESS } else { ExitCode::from(1) }
+        }
+        "stop" => {
+            request_agent_stop();
+            println!("Requested Gaza AI live agent to stop.");
+            ExitCode::SUCCESS
+        }
+        "clear-chat" => {
+            mem.clear_conversation();
+            println!("Conversation history cleared.");
+            ExitCode::SUCCESS
         }
         "listen" => {
             // Starts an active continuous conversation immediately (no hotword needed for first turn)

@@ -1,8 +1,10 @@
-# GazaOS Native Rust AI Voice Control, GTK4/Libadwaita UI, SQLite Memory & Media Stack (Zero Python!)
+# GazaOS Native Rust AI Voice Control, Live Screen Vision, Human Input & GTK4/Libadwaita Stack (Zero Python!)
 libadwaita-1-0
 libgtk-4-1
 sqlite3
 curl
+wl-clipboard
+ydotool
 pipewire-bin
 alsa-utils
 espeak-ng

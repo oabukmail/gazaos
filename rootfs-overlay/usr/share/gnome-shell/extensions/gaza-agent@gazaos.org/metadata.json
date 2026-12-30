@@ -1,0 +1,7 @@
+{
+  "uuid": "gaza-agent@gazaos.org",
+  "name": "GazaOS Live Vision & Desktop Agent",
+  "description": "Exposes live compositor frame capture, window geometry, cursor position, and active AI indicator on GNOME 50 Wayland for Gaza AI.",
+  "shell-version": ["50", "49", "48", "47", "46"],
+  "version": 1
+}

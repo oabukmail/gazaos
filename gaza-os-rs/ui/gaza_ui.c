@@ -1,12 +1,15 @@
 /*
- * GazaOS 26.04 LTS — 100% Native GTK4 / Libadwaita Desktop Applications
+ * GazaOS 26.04 LTS — 100% Native GTK4 / Libadwaita Desktop Applications + Live Image Encoder
  * Compiled and linked directly into Rust binaries (zero browser, zero webpage, zero Python!).
  */
 
 #include <adwaita.h>
+#include <gdk-pixbuf/gdk-pixbuf.h>
 #include <gtk/gtk.h>
 #include <stdlib.h>
 #include <string.h>
+
+typedef void (*GazaAgentCallback)(const char *msg, int done, void *user_data);
 
 /* Rust FFI functions exported from libgaza_ai */
 extern char *gaza_get_config_field(const char *key);
@@ -26,9 +29,14 @@ extern char *gaza_save_settings(
     int voice_enabled,
     int continuous_conversation,
     int tts_enabled,
+    int computer_use_enabled,
     int learning_enabled,
     int suggestions_enabled);
-extern char *gaza_run_command(const char *text);
+extern void gaza_run_agent_async(const char *text, GazaAgentCallback cb, void *user_data);
+extern void gaza_stop_agent(void);
+extern void gaza_clear_chat(void);
+extern char *gaza_get_ollama_status(const char *ollama_url, const char *ollama_model);
+extern char *gaza_install_ollama_and_pull(const char *ollama_model);
 extern char *gaza_get_knowledge_summary(void);
 extern void gaza_clear_memory(void);
 extern char *gaza_get_os_pretty_name(void);
@@ -39,6 +47,50 @@ extern void gaza_set_theme(int dark);
 extern void gaza_spawn_app(const char *cmd);
 extern void gaza_handle_popup_outcome(const char *payload_json, const char *outcome);
 extern void gaza_free_string(char *ptr);
+
+/* Fast native live-screen frame scaler & JPEG encoder for multimodal AI vision */
+int gaza_scale_image_to_jpeg(
+    const char *src_path,
+    const char *dst_path,
+    int max_w,
+    int quality,
+    int *out_w,
+    int *out_h) {
+    if (!src_path || !dst_path) return 0;
+    GError *err = NULL;
+    GdkPixbuf *orig = gdk_pixbuf_new_from_file(src_path, &err);
+    if (!orig) {
+        if (err) g_error_free(err);
+        return 0;
+    }
+
+    int w = gdk_pixbuf_get_width(orig);
+    int h = gdk_pixbuf_get_height(orig);
+    GdkPixbuf *final_pb = orig;
+
+    if (max_w > 0 && w > max_w && h > 0) {
+        int new_w = max_w;
+        int new_h = (int)(((double)h * (double)max_w) / (double)w);
+        if (new_h < 1) new_h = 1;
+        GdkPixbuf *scaled = gdk_pixbuf_scale_simple(orig, new_w, new_h, GDK_INTERP_BILINEAR);
+        if (scaled) {
+            g_object_unref(orig);
+            final_pb = scaled;
+            w = new_w;
+            h = new_h;
+        }
+    }
+
+    if (out_w) *out_w = w;
+    if (out_h) *out_h = h;
+
+    char qbuf[16];
+    g_snprintf(qbuf, sizeof(qbuf), "%d", quality > 10 && quality <= 100 ? quality : 78);
+    gboolean ok = gdk_pixbuf_save(final_pb, dst_path, "jpeg", &err, "quality", qbuf, NULL);
+    if (err) g_error_free(err);
+    g_object_unref(final_pb);
+    return ok ? 1 : 0;
+}
 
 static int str_eq(const char *a, const char *b) {
     return a && b && strcmp(a, b) == 0;
@@ -52,6 +104,21 @@ static guint find_index(const char *const *list, const char *val) {
     return 0;
 }
 
+static void show_plain_toast(AdwPreferencesWindow *win, const char *msg) {
+    if (!win || !msg || msg[0] == '\0') return;
+    AdwToast *toast = adw_toast_new(msg);
+    adw_toast_set_use_markup(toast, FALSE);
+    adw_toast_set_timeout(toast, 3);
+    adw_preferences_window_add_toast(win, toast);
+}
+
+static void set_row_subtitle_plain(AdwActionRow *row, const char *text) {
+    if (!row) return;
+    char *escaped = g_markup_escape_text(text ? text : "", -1);
+    adw_action_row_set_subtitle(row, escaped);
+    g_free(escaped);
+}
+
 /* =========================================================================
  * 1. NATIVE GAZA AI SETTINGS APP (AdwPreferencesWindow — matches GNOME Settings)
  * ========================================================================= */
@@ -63,8 +130,8 @@ static const char *const PROVIDER_LABELS[] = {
     "Auto (Claude 5.6 → Gemini 4 → GPT-6.2 → Ollama → Offline)",
     "Anthropic Claude (Latest 5.6 / Fable 5.2)",
     "Google Gemini (Latest Helium / Gemini 4)",
-    "OpenAI (Latest GPT-6.2 Sol / GPT-6.3 Astra)",
-    "Local Ollama (Gemma 4 / Qwen 4 — 100% Offline)",
+    "OpenAI (Latest GPT-6.2 Sol / GPT-6.1 Terra)",
+    "Local Ollama (Gemma 4 Vision / Qwen 4 — 100% Offline)",
     "Built-in Offline Engine (Zero API Key)",
     NULL
 };
@@ -97,6 +164,7 @@ typedef struct {
     AdwSwitchRow *voice_enabled;
     AdwSwitchRow *continuous;
     AdwSwitchRow *tts_enabled;
+    AdwSwitchRow *computer_use;
     AdwSwitchRow *learning;
     AdwSwitchRow *suggestions;
     GtkEditable *claude_model;
@@ -107,9 +175,13 @@ typedef struct {
     GtkEditable *openai_key;
     GtkEditable *ollama_model;
     GtkEditable *ollama_url;
+    AdwActionRow *ollama_status_row;
     GtkEditable *cmd_entry;
+    GtkWidget *run_btn;
+    GtkWidget *stop_btn;
     AdwActionRow *cmd_result_row;
     GtkLabel *knowledge_label;
+    gboolean initializing;
 } SettingsUI;
 
 static void refresh_knowledge_label(SettingsUI *ui) {
@@ -118,9 +190,16 @@ static void refresh_knowledge_label(SettingsUI *ui) {
     gaza_free_string(summary);
 }
 
-static void on_settings_save(GtkWidget *btn, gpointer user_data) {
-    (void)btn;
-    SettingsUI *ui = (SettingsUI *)user_data;
+static void refresh_ollama_status(SettingsUI *ui) {
+    if (!ui->ollama_status_row) return;
+    char *status = gaza_get_ollama_status(
+        gtk_editable_get_text(ui->ollama_url),
+        gtk_editable_get_text(ui->ollama_model));
+    set_row_subtitle_plain(ui->ollama_status_row, status);
+    gaza_free_string(status);
+}
+
+static void save_all_settings(SettingsUI *ui, gboolean notify) {
     guint lang_idx = adw_combo_row_get_selected(ui->language);
     guint prov_idx = adw_combo_row_get_selected(ui->provider);
     const char *lang = LANGUAGES[lang_idx] ? LANGUAGES[lang_idx] : "auto";
@@ -142,12 +221,77 @@ static void on_settings_save(GtkWidget *btn, gpointer user_data) {
         adw_switch_row_get_active(ui->voice_enabled) ? 1 : 0,
         adw_switch_row_get_active(ui->continuous) ? 1 : 0,
         adw_switch_row_get_active(ui->tts_enabled) ? 1 : 0,
+        adw_switch_row_get_active(ui->computer_use) ? 1 : 0,
         adw_switch_row_get_active(ui->learning) ? 1 : 0,
         adw_switch_row_get_active(ui->suggestions) ? 1 : 0);
 
-    AdwToast *toast = adw_toast_new(msg);
-    adw_preferences_window_add_toast(ui->win, toast);
+    if (notify) {
+        show_plain_toast(ui->win, msg);
+    }
     gaza_free_string(msg);
+}
+
+static void on_settings_save(GtkWidget *btn, gpointer user_data) {
+    (void)btn;
+    SettingsUI *ui = (SettingsUI *)user_data;
+    save_all_settings(ui, TRUE);
+    refresh_ollama_status(ui);
+}
+
+static void on_provider_changed(GObject *row, GParamSpec *pspec, gpointer user_data) {
+    (void)row;
+    (void)pspec;
+    SettingsUI *ui = (SettingsUI *)user_data;
+    if (ui->initializing) return;
+    save_all_settings(ui, TRUE);
+    refresh_ollama_status(ui);
+}
+
+static void on_check_ollama(GtkWidget *btn, gpointer user_data) {
+    (void)btn;
+    SettingsUI *ui = (SettingsUI *)user_data;
+    save_all_settings(ui, FALSE);
+    refresh_ollama_status(ui);
+    show_plain_toast(ui->win, "Checked Local Ollama status.");
+}
+
+static void on_install_ollama(GtkWidget *btn, gpointer user_data) {
+    (void)btn;
+    SettingsUI *ui = (SettingsUI *)user_data;
+    save_all_settings(ui, FALSE);
+    char *msg = gaza_install_ollama_and_pull(gtk_editable_get_text(ui->ollama_model));
+    show_plain_toast(ui->win, msg);
+    set_row_subtitle_plain(ui->ollama_status_row, msg);
+    gaza_free_string(msg);
+}
+
+typedef struct {
+    SettingsUI *ui;
+    char *msg;
+    int done;
+} AgentUiUpdate;
+
+static gboolean apply_agent_ui_update(gpointer data) {
+    AgentUiUpdate *upd = (AgentUiUpdate *)data;
+    if (upd->ui && upd->ui->cmd_result_row) {
+        set_row_subtitle_plain(upd->ui->cmd_result_row, upd->msg);
+        if (upd->done) {
+            gtk_widget_set_sensitive(upd->ui->run_btn, TRUE);
+            gtk_widget_set_sensitive(upd->ui->stop_btn, FALSE);
+            refresh_knowledge_label(upd->ui);
+        }
+    }
+    g_free(upd->msg);
+    g_free(upd);
+    return G_SOURCE_REMOVE;
+}
+
+static void on_agent_progress_cb(const char *msg, int done, void *user_data) {
+    AgentUiUpdate *upd = g_new0(AgentUiUpdate, 1);
+    upd->ui = (SettingsUI *)user_data;
+    upd->msg = g_strdup(msg ? msg : "");
+    upd->done = done;
+    g_idle_add(apply_agent_ui_update, upd);
 }
 
 static void on_run_cmd(GtkWidget *widget, gpointer user_data) {
@@ -155,10 +299,27 @@ static void on_run_cmd(GtkWidget *widget, gpointer user_data) {
     SettingsUI *ui = (SettingsUI *)user_data;
     const char *text = gtk_editable_get_text(ui->cmd_entry);
     if (!text || text[0] == '\0') return;
-    char *res = gaza_run_command(text);
-    adw_action_row_set_subtitle(ui->cmd_result_row, res);
-    gaza_free_string(res);
-    refresh_knowledge_label(ui);
+    /* Persist latest edits before executing so newly entered API keys or model selections apply immediately */
+    save_all_settings(ui, FALSE);
+    gtk_widget_set_sensitive(ui->run_btn, FALSE);
+    gtk_widget_set_sensitive(ui->stop_btn, TRUE);
+    set_row_subtitle_plain(ui->cmd_result_row, "Gaza AI is working...");
+    gaza_run_agent_async(text, on_agent_progress_cb, ui);
+}
+
+static void on_stop_agent(GtkWidget *btn, gpointer user_data) {
+    (void)btn;
+    SettingsUI *ui = (SettingsUI *)user_data;
+    gaza_stop_agent();
+    show_plain_toast(ui->win, "Stopping Gaza AI live agent...");
+}
+
+static void on_clear_chat(GtkWidget *btn, gpointer user_data) {
+    (void)btn;
+    SettingsUI *ui = (SettingsUI *)user_data;
+    gaza_clear_chat();
+    set_row_subtitle_plain(ui->cmd_result_row, "Started a new conversation.");
+    show_plain_toast(ui->win, "Conversation memory cleared.");
 }
 
 static void on_clear_memory(GtkWidget *btn, gpointer user_data) {
@@ -166,30 +327,31 @@ static void on_clear_memory(GtkWidget *btn, gpointer user_data) {
     SettingsUI *ui = (SettingsUI *)user_data;
     gaza_clear_memory();
     refresh_knowledge_label(ui);
-    adw_preferences_window_add_toast(ui->win, adw_toast_new("Cleared all learned habits and personal knowledge."));
+    show_plain_toast(ui->win, "Cleared all learned habits and personal knowledge.");
 }
 
 static void activate_settings(GtkApplication *app, gpointer user_data) {
     (void)user_data;
     SettingsUI *ui = g_new0(SettingsUI, 1);
+    ui->initializing = TRUE;
 
     GtkWidget *win = adw_preferences_window_new();
     gtk_window_set_application(GTK_WINDOW(win), app);
     gtk_window_set_title(GTK_WINDOW(win), "Gaza AI Settings");
-    gtk_window_set_default_size(GTK_WINDOW(win), 760, 680);
+    gtk_window_set_default_size(GTK_WINDOW(win), 780, 720);
     adw_preferences_window_set_search_enabled(ADW_PREFERENCES_WINDOW(win), TRUE);
     ui->win = ADW_PREFERENCES_WINDOW(win);
 
-    /* ---- PAGE 1: Voice, Hotword & Continuous Conversation ---- */
+    /* ---- PAGE 1: Voice, Hotword & Live Conversational Control ---- */
     GtkWidget *voice_page = adw_preferences_page_new();
     adw_preferences_page_set_title(ADW_PREFERENCES_PAGE(voice_page), "Voice & Hotword");
     adw_preferences_page_set_icon_name(ADW_PREFERENCES_PAGE(voice_page), "audio-input-microphone-symbolic");
 
     GtkWidget *vg = adw_preferences_group_new();
-    adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(vg), "Continuous Multilingual Voice Control");
+    adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(vg), "Continuous Multilingual Voice & Live Screen Control");
     adw_preferences_group_set_description(
         ADW_PREFERENCES_GROUP(vg),
-        "Say your hotword once (default: \"hey gaza\" / \"يا غزة\") and keep talking naturally. Hotword is required again only after the silence timeout.");
+        "Say your hotword once (default: \"hey gaza\" / \"يا غزة\") and keep conversing naturally. Gaza AI remembers context across turns and can control the live screen like a human.");
 
     char *v_hw = gaza_get_config_field("hotword");
     char *v_st = gaza_get_config_field("silence_timeout");
@@ -197,6 +359,7 @@ static void activate_settings(GtkApplication *app, gpointer user_data) {
     char *v_ve = gaza_get_config_field("voice_enabled");
     char *v_cc = gaza_get_config_field("continuous_conversation");
     char *v_tts = gaza_get_config_field("tts_enabled");
+    char *v_cu = gaza_get_config_field("computer_use_enabled");
 
     GtkWidget *hw_row = adw_entry_row_new();
     adw_preferences_row_set_title(ADW_PREFERENCES_ROW(hw_row), "Wake Hotword (e.g. hey gaza, hey olive, يا غزة)");
@@ -226,10 +389,17 @@ static void activate_settings(GtkApplication *app, gpointer user_data) {
 
     GtkWidget *cc_row = adw_switch_row_new();
     adw_preferences_row_set_title(ADW_PREFERENCES_ROW(cc_row), "Continuous Conversation Mode");
-    adw_action_row_set_subtitle(ADW_ACTION_ROW(cc_row), "Keep listening for follow-up commands without repeating the hotword");
+    adw_action_row_set_subtitle(ADW_ACTION_ROW(cc_row), "Keep listening & remembering context across turns without repeating the hotword");
     adw_switch_row_set_active(ADW_SWITCH_ROW(cc_row), str_eq(v_cc, "1"));
     ui->continuous = ADW_SWITCH_ROW(cc_row);
     adw_preferences_group_add(ADW_PREFERENCES_GROUP(vg), cc_row);
+
+    GtkWidget *cu_row = adw_switch_row_new();
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(cu_row), "Autonomous Live Screen, Mouse & Keyboard Control");
+    adw_action_row_set_subtitle(ADW_ACTION_ROW(cu_row), "See live desktop frames, move mouse, type, install apps, fix errors & control apps like Blender");
+    adw_switch_row_set_active(ADW_SWITCH_ROW(cu_row), str_eq(v_cu, "1"));
+    ui->computer_use = ADW_SWITCH_ROW(cu_row);
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(vg), cu_row);
 
     GtkWidget *tts_row = adw_switch_row_new();
     adw_preferences_row_set_title(ADW_PREFERENCES_ROW(tts_row), "Spoken Voice Feedback (TTS)");
@@ -239,41 +409,58 @@ static void activate_settings(GtkApplication *app, gpointer user_data) {
 
     adw_preferences_page_add(ADW_PREFERENCES_PAGE(voice_page), ADW_PREFERENCES_GROUP(vg));
 
-    /* Quick Command Test right on Page 1 */
+    /* Interactive Conversational & Autonomous Agent Console right on Page 1 */
     GtkWidget *tg = adw_preferences_group_new();
-    adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(tg), "Test OS Voice / Text Command");
+    adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(tg), "Gaza AI Conversational & Live Control Console");
     adw_preferences_group_set_description(
         ADW_PREFERENCES_GROUP(tg),
-        "Try: open firefox • close firefox • open youtube.com • dark mode • set volume to 60 • remember my project is ~/dev");
+        "Try multi-turn: \"create a folder named Test1\" → \"rename that folder to Test5\" • Or autonomous: \"search for google chrome and install it\" • \"open blender and create a 3D house\"");
 
     GtkWidget *cmd_row = adw_entry_row_new();
-    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(cmd_row), "Command (any language)");
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(cmd_row), "Ask Gaza AI (any language — remembers conversation)");
+    GtkWidget *cmd_btns = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_set_valign(cmd_btns, GTK_ALIGN_CENTER);
+
     GtkWidget *run_btn = gtk_button_new_with_label("Run");
-    gtk_widget_set_valign(run_btn, GTK_ALIGN_CENTER);
     gtk_widget_add_css_class(run_btn, "suggested-action");
     g_signal_connect(run_btn, "clicked", G_CALLBACK(on_run_cmd), ui);
     g_signal_connect(cmd_row, "entry-activated", G_CALLBACK(on_run_cmd), ui);
-    adw_entry_row_add_suffix(ADW_ENTRY_ROW(cmd_row), run_btn);
+    ui->run_btn = run_btn;
+
+    GtkWidget *stop_btn = gtk_button_new_with_label("Stop");
+    gtk_widget_add_css_class(stop_btn, "destructive-action");
+    gtk_widget_set_sensitive(stop_btn, FALSE);
+    g_signal_connect(stop_btn, "clicked", G_CALLBACK(on_stop_agent), ui);
+    ui->stop_btn = stop_btn;
+
+    gtk_box_append(GTK_BOX(cmd_btns), run_btn);
+    gtk_box_append(GTK_BOX(cmd_btns), stop_btn);
+    adw_entry_row_add_suffix(ADW_ENTRY_ROW(cmd_row), cmd_btns);
     ui->cmd_entry = GTK_EDITABLE(cmd_row);
     adw_preferences_group_add(ADW_PREFERENCES_GROUP(tg), cmd_row);
 
     GtkWidget *res_row = adw_action_row_new();
-    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(res_row), "Result");
-    adw_action_row_set_subtitle(ADW_ACTION_ROW(res_row), "Ready.");
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(res_row), "Live Status & Reply");
+    set_row_subtitle_plain(ADW_ACTION_ROW(res_row), "Ready.");
     ui->cmd_result_row = ADW_ACTION_ROW(res_row);
     adw_preferences_group_add(ADW_PREFERENCES_GROUP(tg), res_row);
 
+    GtkWidget *p1_actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    gtk_widget_set_halign(p1_actions, GTK_ALIGN_END);
+    gtk_widget_set_margin_top(p1_actions, 8);
+    GtkWidget *new_chat_btn = gtk_button_new_with_label("New Conversation");
+    g_signal_connect(new_chat_btn, "clicked", G_CALLBACK(on_clear_chat), ui);
     GtkWidget *save_btn1 = gtk_button_new_with_label("Save Voice Settings");
     gtk_widget_add_css_class(save_btn1, "suggested-action");
-    gtk_widget_set_halign(save_btn1, GTK_ALIGN_END);
-    gtk_widget_set_margin_top(save_btn1, 8);
     g_signal_connect(save_btn1, "clicked", G_CALLBACK(on_settings_save), ui);
-    adw_preferences_group_add(ADW_PREFERENCES_GROUP(tg), save_btn1);
+    gtk_box_append(GTK_BOX(p1_actions), new_chat_btn);
+    gtk_box_append(GTK_BOX(p1_actions), save_btn1);
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(tg), p1_actions);
 
     adw_preferences_page_add(ADW_PREFERENCES_PAGE(voice_page), ADW_PREFERENCES_GROUP(tg));
     adw_preferences_window_add(ADW_PREFERENCES_WINDOW(win), ADW_PREFERENCES_PAGE(voice_page));
 
-    /* ---- PAGE 2: Latest AI Models (Claude 5.6, Gemini Helium/4, OpenAI GPT-6.2, Ollama Gemma 4 / Qwen 4) ---- */
+    /* ---- PAGE 2: Latest AI Models (Claude 5.6, Gemini Helium/4, OpenAI GPT-6.2/Terra, Local Ollama Gemma 4 Vision) ---- */
     GtkWidget *models_page = adw_preferences_page_new();
     adw_preferences_page_set_title(ADW_PREFERENCES_PAGE(models_page), "AI Models");
     adw_preferences_page_set_icon_name(ADW_PREFERENCES_PAGE(models_page), "system-run-symbolic");
@@ -289,17 +476,53 @@ static void activate_settings(GtkApplication *app, gpointer user_data) {
     char *v_olu = gaza_get_config_field("ollama_url");
 
     GtkWidget *pg = adw_preferences_group_new();
-    adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(pg), "Active AI Provider");
+    adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(pg), "Active AI Provider (Auto-Saves on Change)");
     GtkWidget *prov_row = adw_combo_row_new();
-    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(prov_row), "Reasoning Backend");
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(prov_row), "Reasoning & Vision Backend");
     adw_combo_row_set_model(ADW_COMBO_ROW(prov_row), G_LIST_MODEL(gtk_string_list_new(PROVIDER_LABELS)));
     adw_combo_row_set_selected(ADW_COMBO_ROW(prov_row), find_index(PROVIDERS, v_prov));
     ui->provider = ADW_COMBO_ROW(prov_row);
+    g_signal_connect(prov_row, "notify::selected", G_CALLBACK(on_provider_changed), ui);
     adw_preferences_group_add(ADW_PREFERENCES_GROUP(pg), prov_row);
     adw_preferences_page_add(ADW_PREFERENCES_PAGE(models_page), ADW_PREFERENCES_GROUP(pg));
 
+    /* Local Offline Ollama group right near top with Live Status & 1-Click Install/Pull Button! */
+    GtkWidget *olg = adw_preferences_group_new();
+    adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(olg), "Local Offline Ollama (Gemma 4 Vision / Qwen 4)");
+    adw_preferences_group_set_description(
+        ADW_PREFERENCES_GROUP(olg),
+        "100% private on-device AI. Recommended: gemma4:e4b (vision + 140+ languages, 8-16 GB RAM), gemma4:e2b (lighter), or qwen3.5:2b (4 GB VM).");
+
+    GtkWidget *ol_stat = adw_action_row_new();
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(ol_stat), "Ollama Status");
+    GtkWidget *ol_btns = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_set_valign(ol_btns, GTK_ALIGN_CENTER);
+    GtkWidget *ol_chk = gtk_button_new_with_label("Check Status");
+    g_signal_connect(ol_chk, "clicked", G_CALLBACK(on_check_ollama), ui);
+    GtkWidget *ol_inst = gtk_button_new_with_label("Install & Pull Model");
+    gtk_widget_add_css_class(ol_inst, "suggested-action");
+    g_signal_connect(ol_inst, "clicked", G_CALLBACK(on_install_ollama), ui);
+    gtk_box_append(GTK_BOX(ol_btns), ol_chk);
+    gtk_box_append(GTK_BOX(ol_btns), ol_inst);
+    adw_action_row_add_suffix(ADW_ACTION_ROW(ol_stat), ol_btns);
+    ui->ollama_status_row = ADW_ACTION_ROW(ol_stat);
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(olg), ol_stat);
+
+    GtkWidget *olm_row = adw_entry_row_new();
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(olm_row), "Ollama Model Tag");
+    gtk_editable_set_text(GTK_EDITABLE(olm_row), v_olm);
+    ui->ollama_model = GTK_EDITABLE(olm_row);
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(olg), olm_row);
+
+    GtkWidget *olu_row = adw_entry_row_new();
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(olu_row), "Ollama Endpoint URL");
+    gtk_editable_set_text(GTK_EDITABLE(olu_row), v_olu);
+    ui->ollama_url = GTK_EDITABLE(olu_row);
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(olg), olu_row);
+    adw_preferences_page_add(ADW_PREFERENCES_PAGE(models_page), ADW_PREFERENCES_GROUP(olg));
+
     GtkWidget *cg = adw_preferences_group_new();
-    adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(cg), "Anthropic Claude (API 2026-10-21)");
+    adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(cg), "Anthropic Claude (API 2026-10-21 — Native Vision & Computer Use)");
     adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(cg), "Latest models: claude-sonnet-5-6, claude-opus-5-6, claude-fable-5-2, claude-haiku-5-5");
     GtkWidget *cm_row = adw_entry_row_new();
     adw_preferences_row_set_title(ADW_PREFERENCES_ROW(cm_row), "Claude Model ID");
@@ -314,7 +537,7 @@ static void activate_settings(GtkApplication *app, gpointer user_data) {
     adw_preferences_page_add(ADW_PREFERENCES_PAGE(models_page), ADW_PREFERENCES_GROUP(cg));
 
     GtkWidget *gg = adw_preferences_group_new();
-    adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(gg), "Google Gemini (Gemini 4 / Helium)");
+    adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(gg), "Google Gemini (Gemini Helium / 4 — Native Vision & AQ./AIza Keys)");
     adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(gg), "Latest models: gemini-helium, gemini-4-neon, gemini-4-carbon, gemini-4-hydrogen, gemini-3.5-flash-lite");
     GtkWidget *gm_row = adw_entry_row_new();
     adw_preferences_row_set_title(ADW_PREFERENCES_ROW(gm_row), "Gemini Model ID");
@@ -322,14 +545,14 @@ static void activate_settings(GtkApplication *app, gpointer user_data) {
     ui->gemini_model = GTK_EDITABLE(gm_row);
     adw_preferences_group_add(ADW_PREFERENCES_GROUP(gg), gm_row);
     GtkWidget *gk_row = adw_password_entry_row_new();
-    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(gk_row), "Gemini API Key (or GEMINI_API_KEY)");
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(gk_row), "Gemini API Key (AQ. or AIza key / GEMINI_API_KEY)");
     gtk_editable_set_text(GTK_EDITABLE(gk_row), v_gk);
     ui->gemini_key = GTK_EDITABLE(gk_row);
     adw_preferences_group_add(ADW_PREFERENCES_GROUP(gg), gk_row);
     adw_preferences_page_add(ADW_PREFERENCES_PAGE(models_page), ADW_PREFERENCES_GROUP(gg));
 
     GtkWidget *og = adw_preferences_group_new();
-    adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(og), "OpenAI (GPT-6 Series)");
+    adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(og), "OpenAI (GPT-6 Series — Native Vision & Computer Use)");
     adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(og), "Latest models: gpt-6.2-sol, gpt-6.3-astra, gpt-6.1-terra");
     GtkWidget *om_row = adw_entry_row_new();
     adw_preferences_row_set_title(ADW_PREFERENCES_ROW(om_row), "OpenAI Model ID");
@@ -341,29 +564,14 @@ static void activate_settings(GtkApplication *app, gpointer user_data) {
     gtk_editable_set_text(GTK_EDITABLE(ok_row), v_ok);
     ui->openai_key = GTK_EDITABLE(ok_row);
     adw_preferences_group_add(ADW_PREFERENCES_GROUP(og), ok_row);
-    adw_preferences_page_add(ADW_PREFERENCES_PAGE(models_page), ADW_PREFERENCES_GROUP(og));
-
-    GtkWidget *olg = adw_preferences_group_new();
-    adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(olg), "Local Offline Ollama");
-    adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(olg), "Latest open models: gemma4:e4b (140+ langs), gemma4:12b, qwen4:35b-a3b, muse-glimmer-1.5");
-    GtkWidget *olm_row = adw_entry_row_new();
-    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(olm_row), "Ollama Model Tag");
-    gtk_editable_set_text(GTK_EDITABLE(olm_row), v_olm);
-    ui->ollama_model = GTK_EDITABLE(olm_row);
-    adw_preferences_group_add(ADW_PREFERENCES_GROUP(olg), olm_row);
-    GtkWidget *olu_row = adw_entry_row_new();
-    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(olu_row), "Ollama Endpoint URL");
-    gtk_editable_set_text(GTK_EDITABLE(olu_row), v_olu);
-    ui->ollama_url = GTK_EDITABLE(olu_row);
-    adw_preferences_group_add(ADW_PREFERENCES_GROUP(olg), olu_row);
 
     GtkWidget *save_btn2 = gtk_button_new_with_label("Save AI Model Settings");
     gtk_widget_add_css_class(save_btn2, "suggested-action");
     gtk_widget_set_halign(save_btn2, GTK_ALIGN_END);
     gtk_widget_set_margin_top(save_btn2, 8);
     g_signal_connect(save_btn2, "clicked", G_CALLBACK(on_settings_save), ui);
-    adw_preferences_group_add(ADW_PREFERENCES_GROUP(olg), save_btn2);
-    adw_preferences_page_add(ADW_PREFERENCES_PAGE(models_page), ADW_PREFERENCES_GROUP(olg));
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(og), save_btn2);
+    adw_preferences_page_add(ADW_PREFERENCES_PAGE(models_page), ADW_PREFERENCES_GROUP(og));
 
     adw_preferences_window_add(ADW_PREFERENCES_WINDOW(win), ADW_PREFERENCES_PAGE(models_page));
 
@@ -419,12 +627,15 @@ static void activate_settings(GtkApplication *app, gpointer user_data) {
     adw_preferences_page_add(ADW_PREFERENCES_PAGE(mem_page), ADW_PREFERENCES_GROUP(kg));
     adw_preferences_window_add(ADW_PREFERENCES_WINDOW(win), ADW_PREFERENCES_PAGE(mem_page));
 
+    refresh_ollama_status(ui);
+    ui->initializing = FALSE;
+
     gaza_free_string(v_hw); gaza_free_string(v_st); gaza_free_string(v_lang);
     gaza_free_string(v_ve); gaza_free_string(v_cc); gaza_free_string(v_tts);
-    gaza_free_string(v_prov); gaza_free_string(v_cm); gaza_free_string(v_ck);
-    gaza_free_string(v_gm); gaza_free_string(v_gk); gaza_free_string(v_om);
-    gaza_free_string(v_ok); gaza_free_string(v_olm); gaza_free_string(v_olu);
-    gaza_free_string(v_le); gaza_free_string(v_se);
+    gaza_free_string(v_cu); gaza_free_string(v_prov); gaza_free_string(v_cm);
+    gaza_free_string(v_ck); gaza_free_string(v_gm); gaza_free_string(v_gk);
+    gaza_free_string(v_om); gaza_free_string(v_ok); gaza_free_string(v_olm);
+    gaza_free_string(v_olu); gaza_free_string(v_le); gaza_free_string(v_se);
 
     gtk_window_present(GTK_WINDOW(win));
 }

@@ -1,11 +1,14 @@
-//! GazaOS 26.04 LTS — Native Rust Voice AI, Claude 5.6 / Gemini 4 / GPT-6.2 / Ollama Gemma 4 Brain, Behavior Learning & Native GTK4 UI.
+//! GazaOS 26.04 LTS — 100% Native Rust + GTK4/Libadwaita AI Voice & Autonomous Computer-Use Library.
 
+pub mod agent;
 pub mod brain;
 pub mod config;
 pub mod daemon;
 pub mod ffi;
+pub mod input;
 pub mod json;
 pub mod memory;
 pub mod os_controller;
 pub mod proactive;
+pub mod vision;
 pub mod voice;

@@ -172,8 +172,19 @@ impl OSController {
         confirmed: bool,
     ) -> ActionResult {
         let res = match action {
-            "open_app" => self.act_open_app(params),
+            "open_app" => {
+                let r = self.act_open_app(params);
+                if r.ok {
+                    if let (Some(ref mem), Some(app)) = (&self.memory, params.get("app").and_then(Value::as_str)) {
+                        mem.set_context("last_app", app);
+                    }
+                }
+                r
+            }
             "close_app" => self.act_close_app(params),
+            "create_folder" => self.act_create_folder(params),
+            "rename_path" => self.act_rename_path(params),
+            "delete_path" => self.act_delete_path(params, confirmed),
             "set_volume" => self.act_set_volume(params),
             "media_control" => self.act_media_control(params),
             "set_brightness" => self.act_set_brightness(params),
@@ -296,12 +307,19 @@ impl OSController {
     }
 
     fn act_close_app(&self, params: &BTreeMap<String, Value>) -> ActionResult {
-        let app = params
+        let mut app = params
             .get("app")
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim()
             .to_lowercase();
+        if matches!(app.as_str(), "it" | "that" | "that app" | "this app" | "this") {
+            if let Some(ref mem) = self.memory {
+                if let Some(last) = mem.get_context("last_app") {
+                    app = last.to_lowercase();
+                }
+            }
+        }
         if app.is_empty() {
             return self.err("close_app", "Which app should I close?");
         }
@@ -759,6 +777,199 @@ impl OSController {
         } else {
             self.err("run_command", format!("Command failed (exit {rc}): {out}"))
         }
+    }
+
+    fn resolve_base_dir(&self, location: &str) -> PathBuf {
+        let home = PathBuf::from(env::var("HOME").unwrap_or_else(|_| "/tmp".into()));
+        match location.trim().to_lowercase().as_str() {
+            "desktop" => home.join("Desktop"),
+            "documents" => home.join("Documents"),
+            "downloads" => home.join("Downloads"),
+            "home" => home,
+            other if !other.is_empty() => {
+                if let Some(rest) = other.strip_prefix("~/") {
+                    home.join(rest)
+                } else if other.starts_with('/') {
+                    PathBuf::from(other)
+                } else {
+                    home.join(other)
+                }
+            }
+            _ => {
+                let desktop = home.join("Desktop");
+                if desktop.is_dir() {
+                    desktop
+                } else {
+                    home
+                }
+            }
+        }
+    }
+
+    fn act_create_folder(&self, params: &BTreeMap<String, Value>) -> ActionResult {
+        let raw_name = params
+            .get("name")
+            .or_else(|| params.get("path"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if raw_name.is_empty() {
+            return self.err("create_folder", "What should I name the folder?");
+        }
+        let location = params
+            .get("location")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let home = PathBuf::from(env::var("HOME").unwrap_or_else(|_| "/tmp".into()));
+        let target = if let Some(rest) = raw_name.strip_prefix("~/") {
+            home.join(rest)
+        } else if raw_name.starts_with('/') {
+            PathBuf::from(raw_name)
+        } else {
+            self.resolve_base_dir(location).join(raw_name)
+        };
+
+        let target_str = target.to_string_lossy().to_string();
+        if !self.dry_run {
+            if let Err(e) = fs::create_dir_all(&target) {
+                return self.err(
+                    "create_folder",
+                    format!("Could not create folder '{target_str}': {e}"),
+                );
+            }
+        }
+        if let Some(ref mem) = self.memory {
+            mem.set_context("last_folder", &target_str);
+            mem.set_context("last_path", &target_str);
+        }
+        self.ok("create_folder", format!("Created folder '{target_str}'."))
+    }
+
+    fn act_rename_path(&self, params: &BTreeMap<String, Value>) -> ActionResult {
+        let from_raw = params
+            .get("from")
+            .and_then(Value::as_str)
+            .unwrap_or("that")
+            .trim();
+        let to_raw = params
+            .get("to")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if to_raw.is_empty() {
+            return self.err("rename_path", "What new name should I rename it to?");
+        }
+
+        let home = PathBuf::from(env::var("HOME").unwrap_or_else(|_| "/tmp".into()));
+        let src_path = if from_raw.is_empty()
+            || matches!(
+                from_raw.to_lowercase().as_str(),
+                "that" | "it" | "that folder" | "the folder" | "that file" | "the file"
+            ) {
+            let ctx = self
+                .memory
+                .as_ref()
+                .and_then(|m| m.get_context("last_path").or_else(|| m.get_context("last_folder")));
+            let Some(p) = ctx else {
+                return self.err(
+                    "rename_path",
+                    "I don't know which folder or file you mean yet. Tell me its name first.",
+                );
+            };
+            PathBuf::from(p)
+        } else if let Some(rest) = from_raw.strip_prefix("~/") {
+            home.join(rest)
+        } else if from_raw.starts_with('/') {
+            PathBuf::from(from_raw)
+        } else {
+            let desktop_cand = home.join("Desktop").join(from_raw);
+            let home_cand = home.join(from_raw);
+            if desktop_cand.exists() {
+                desktop_cand
+            } else if home_cand.exists() {
+                home_cand
+            } else if let Some(last) = self.memory.as_ref().and_then(|m| m.get_context("last_folder")) {
+                let p = PathBuf::from(&last);
+                if p.file_name().and_then(|n| n.to_str()).map(|n| n.eq_ignore_ascii_case(from_raw)).unwrap_or(false) {
+                    p
+                } else {
+                    p.parent().map(|par| par.join(from_raw)).unwrap_or(home_cand)
+                }
+            } else {
+                home_cand
+            }
+        };
+
+        let dst_path = if let Some(rest) = to_raw.strip_prefix("~/") {
+            home.join(rest)
+        } else if to_raw.starts_with('/') {
+            PathBuf::from(to_raw)
+        } else {
+            src_path
+                .parent()
+                .map(|p| p.join(to_raw))
+                .unwrap_or_else(|| PathBuf::from(to_raw))
+        };
+
+        let src_str = src_path.to_string_lossy().to_string();
+        let dst_str = dst_path.to_string_lossy().to_string();
+        if !self.dry_run {
+            if !src_path.exists() {
+                return self.err("rename_path", format!("Could not find '{src_str}' to rename."));
+            }
+            if let Err(e) = fs::rename(&src_path, &dst_path) {
+                return self.err("rename_path", format!("Failed renaming '{src_str}' to '{dst_str}': {e}"));
+            }
+        }
+        if let Some(ref mem) = self.memory {
+            mem.set_context("last_path", &dst_str);
+            if dst_path.is_dir() || self.dry_run {
+                mem.set_context("last_folder", &dst_str);
+            }
+        }
+        self.ok("rename_path", format!("Renamed '{src_str}' to '{dst_str}'."))
+    }
+
+    fn act_delete_path(&self, params: &BTreeMap<String, Value>, confirmed: bool) -> ActionResult {
+        let raw = params
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or("that")
+            .trim();
+        let target = if raw.is_empty() || matches!(raw.to_lowercase().as_str(), "that" | "it") {
+            let Some(p) = self.memory.as_ref().and_then(|m| m.get_context("last_path")) else {
+                return self.err("delete_path", "Which file or folder should I delete?");
+            };
+            PathBuf::from(p)
+        } else {
+            PathBuf::from(raw)
+        };
+        let target_str = target.to_string_lossy().to_string();
+        if self.config.confirm_destructive_actions && !confirmed {
+            let mut p = BTreeMap::new();
+            p.insert("path".into(), Value::String(target_str.clone()));
+            return ActionResult {
+                ok: false,
+                message: format!("Safety check: please say 'confirm' to delete '{target_str}'."),
+                action: "delete_path".into(),
+                needs_confirmation: true,
+                pending_action: Some(PendingAction {
+                    action: "delete_path".into(),
+                    params: p,
+                }),
+            };
+        }
+        if !self.dry_run && target.exists() {
+            let res = if target.is_dir() {
+                fs::remove_dir_all(&target)
+            } else {
+                fs::remove_file(&target)
+            };
+            if let Err(e) = res {
+                return self.err("delete_path", format!("Failed deleting '{target_str}': {e}"));
+            }
+        }
+        self.ok("delete_path", format!("Deleted '{target_str}'."))
     }
 }
 

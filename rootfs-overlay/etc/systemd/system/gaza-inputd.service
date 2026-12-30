@@ -1,0 +1,12 @@
+[Unit]
+Description=GazaOS Virtual Human Input Daemon (/dev/uinput for Wayland Mouse & Keyboard Control)
+After=systemd-udevd.service local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/gaza-inputd
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

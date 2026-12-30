@@ -4,9 +4,11 @@ use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-changed=ui/gaza_ui.c");
+    println!("cargo:rerun-if-changed=input/gaza_uinput.c");
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR not set"));
-    let obj_path = out_dir.join("gaza_ui.o");
+    let ui_obj = out_dir.join("gaza_ui.o");
+    let uinput_obj = out_dir.join("gaza_uinput.o");
     let lib_path = out_dir.join("libgaza_gtk_ui.a");
 
     let cflags_out = Command::new("pkg-config")
@@ -20,19 +22,29 @@ fn main() {
     );
     let cflags = String::from_utf8_lossy(&cflags_out.stdout);
 
-    let mut cc = Command::new("gcc");
-    cc.args(["-O2", "-fPIC", "-Wall", "-Wextra", "-c", "ui/gaza_ui.c", "-o"]);
-    cc.arg(&obj_path);
+    let mut cc_ui = Command::new("gcc");
+    cc_ui.args(["-O2", "-fPIC", "-Wall", "-Wextra", "-c", "ui/gaza_ui.c", "-o"]);
+    cc_ui.arg(&ui_obj);
     for flag in cflags.split_whitespace() {
-        cc.arg(flag);
+        cc_ui.arg(flag);
     }
-    let cc_status = cc.status().expect("Failed to invoke gcc");
-    assert!(cc_status.success(), "gcc failed compiling ui/gaza_ui.c");
+    assert!(
+        cc_ui.status().expect("Failed to invoke gcc").success(),
+        "gcc failed compiling ui/gaza_ui.c"
+    );
+
+    let cc_uinput = Command::new("gcc")
+        .args(["-O2", "-fPIC", "-Wall", "-Wextra", "-c", "input/gaza_uinput.c", "-o"])
+        .arg(&uinput_obj)
+        .status()
+        .expect("Failed to invoke gcc for gaza_uinput.c");
+    assert!(cc_uinput.success(), "gcc failed compiling input/gaza_uinput.c");
 
     let ar_status = Command::new("ar")
         .arg("crus")
         .arg(&lib_path)
-        .arg(&obj_path)
+        .arg(&ui_obj)
+        .arg(&uinput_obj)
         .status()
         .expect("Failed to invoke ar");
     assert!(ar_status.success(), "ar failed archiving libgaza_gtk_ui.a");

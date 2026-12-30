@@ -29,6 +29,10 @@ path = "src/bin/gaza-ai-settings.rs"
 name = "gazaos-welcome"
 path = "src/bin/gazaos-welcome.rs"
 
+[[bin]]
+name = "gaza-inputd"
+path = "src/bin/gaza-inputd.rs"
+
 [profile.release]
 opt-level = 3
 lto = true

@@ -163,6 +163,19 @@ impl MemoryStore {
                 muted INTEGER NOT NULL DEFAULT 0,
                 last_shown_ts REAL NOT NULL DEFAULT 0
             );
+
+            CREATE TABLE IF NOT EXISTS conversation_turns (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts REAL NOT NULL,
+                user_text TEXT NOT NULL,
+                assistant_text TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS session_context (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at REAL NOT NULL
+            );
         "#;
         let _ = self.exec_sql(schema);
     }
@@ -417,9 +430,60 @@ impl MemoryStore {
         let _ = self.exec_sql(&sql);
     }
 
+    pub fn record_conversation_turn(&self, user_text: &str, assistant_text: &str) {
+        let ts = now_unix_sec();
+        let sql = format!(
+            "INSERT INTO conversation_turns (ts, user_text, assistant_text) VALUES ({ts}, {}, {});\
+             DELETE FROM conversation_turns WHERE id NOT IN (SELECT id FROM conversation_turns ORDER BY id DESC LIMIT 40);",
+            sql_quote(user_text.trim()),
+            sql_quote(assistant_text.trim()),
+        );
+        let _ = self.exec_sql(&sql);
+    }
+
+    pub fn recent_conversation_turns(&self, limit: usize) -> Vec<(String, String)> {
+        let sql = format!(
+            "SELECT user_text, assistant_text FROM (SELECT id, user_text, assistant_text FROM conversation_turns ORDER BY id DESC LIMIT {limit}) ORDER BY id ASC;"
+        );
+        self.query_json(&sql)
+            .into_iter()
+            .filter_map(|row| {
+                let u = row.get("user_text")?.as_str()?.to_string();
+                let a = row.get("assistant_text")?.as_str()?.to_string();
+                Some((u, a))
+            })
+            .collect()
+    }
+
+    pub fn set_context(&self, key: &str, value: &str) {
+        let ts = now_unix_sec();
+        let sql = format!(
+            "INSERT INTO session_context (key, value, updated_at) VALUES ({}, {}, {ts}) \
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at;",
+            sql_quote(key.trim()),
+            sql_quote(value.trim()),
+        );
+        let _ = self.exec_sql(&sql);
+    }
+
+    pub fn get_context(&self, key: &str) -> Option<String> {
+        let sql = format!(
+            "SELECT value FROM session_context WHERE key = {} LIMIT 1;",
+            sql_quote(key.trim())
+        );
+        self.query_json(&sql)
+            .into_iter()
+            .next()
+            .and_then(|r| r.get("value").and_then(Value::as_str).map(String::from))
+    }
+
+    pub fn clear_conversation(&self) {
+        let _ = self.exec_sql("DELETE FROM conversation_turns; DELETE FROM session_context;");
+    }
+
     pub fn clear_all(&self) {
         let _ = self.exec_sql(
-            "DELETE FROM activity_events; DELETE FROM knowledge_facts; DELETE FROM suggestion_feedback;",
+            "DELETE FROM activity_events; DELETE FROM knowledge_facts; DELETE FROM suggestion_feedback; DELETE FROM conversation_turns; DELETE FROM session_context;",
         );
     }
 

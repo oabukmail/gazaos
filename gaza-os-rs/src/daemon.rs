@@ -143,6 +143,8 @@ impl GazaAIDaemon {
             let excess = self.conversation_history.len() - max_turns;
             self.conversation_history.drain(0..excess);
         }
+        self.memory
+            .record_conversation_turn(user_text, assistant_reply);
     }
 
     pub fn handle_utterance(&mut self, command_text: &str, confirmed: bool) -> ActionResult {
@@ -169,6 +171,32 @@ impl GazaAIDaemon {
                 self.record_turn(command_text, &res.message);
                 return res;
             }
+        }
+
+        // Route complex/visual/multi-step tasks (e.g. "search for chrome and install it", "open blender and create a model")
+        // into the autonomous live-vision human computer-use agent when an LLM is configured.
+        if !self.controller.dry_run
+            && self.config.computer_use_enabled
+            && crate::agent::is_fast_direct_intent(command_text).is_none()
+            && self.brain.has_configured_llm()
+        {
+            let mut exec = crate::agent::AgentExecutor::new(
+                self.config.clone(),
+                self.memory.clone(),
+                false,
+            );
+            let run = exec.run_autonomous_loop(command_text, &mut |step_msg| {
+                println!("[Gaza AI Agent] {step_msg}");
+            });
+            self.conversation_history
+                .push((command_text.to_string(), run.message.clone()));
+            return ActionResult {
+                ok: run.ok,
+                message: run.message,
+                action: run.action,
+                needs_confirmation: false,
+                pending_action: None,
+            };
         }
 
         let intent = self

@@ -4,15 +4,17 @@ use std::collections::BTreeMap;
 use std::env;
 use std::ffi::{CStr, CString};
 use std::fs;
-use std::os::raw::{c_char, c_int};
+use std::os::raw::{c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread;
 
-use crate::brain::GazaAIBrain;
+use crate::agent::AgentExecutor;
 use crate::config::GazaAIConfig;
 use crate::json::{self, Value};
 use crate::memory::MemoryStore;
 use crate::os_controller::OSController;
+use crate::vision::{check_ollama_status, launch_ollama_installer, request_agent_stop};
 
 fn to_c_string(s: &str) -> *mut c_char {
     CString::new(s.replace('\0', " "))
@@ -61,6 +63,7 @@ pub extern "C" fn gaza_get_config_field(key: *const c_char) -> *mut c_char {
         "voice_enabled" => if cfg.voice_enabled { "1" } else { "0" }.into(),
         "continuous_conversation" => if cfg.continuous_conversation { "1" } else { "0" }.into(),
         "tts_enabled" => if cfg.tts_enabled { "1" } else { "0" }.into(),
+        "computer_use_enabled" => if cfg.computer_use_enabled { "1" } else { "0" }.into(),
         "learning_enabled" => if cfg.learning_enabled { "1" } else { "0" }.into(),
         "suggestions_enabled" => if cfg.suggestions_enabled { "1" } else { "0" }.into(),
         _ => String::new(),
@@ -85,6 +88,7 @@ pub unsafe extern "C" fn gaza_save_settings(
     voice_enabled: c_int,
     continuous_conversation: c_int,
     tts_enabled: c_int,
+    computer_use_enabled: c_int,
     learning_enabled: c_int,
     suggestions_enabled: c_int,
 ) -> *mut c_char {
@@ -103,28 +107,40 @@ pub unsafe extern "C" fn gaza_save_settings(
         cfg.ai_provider = prov.trim().to_lowercase();
     }
     let cm = from_c_str(claude_model);
-    if !cm.trim().is_empty() { cfg.claude_model = cm.trim().to_string(); }
+    if !cm.trim().is_empty() {
+        cfg.claude_model = cm.trim().to_string();
+    }
     cfg.claude_api_key = from_c_str(claude_api_key).trim().to_string();
 
     let gm = from_c_str(gemini_model);
-    if !gm.trim().is_empty() { cfg.gemini_model = gm.trim().to_string(); }
+    if !gm.trim().is_empty() {
+        cfg.gemini_model = gm.trim().to_string();
+    }
     cfg.gemini_api_key = from_c_str(gemini_api_key).trim().to_string();
 
     let om = from_c_str(openai_model);
-    if !om.trim().is_empty() { cfg.openai_model = om.trim().to_string(); }
+    if !om.trim().is_empty() {
+        cfg.openai_model = om.trim().to_string();
+    }
     cfg.openai_api_key = from_c_str(openai_api_key).trim().to_string();
 
     let ol_m = from_c_str(ollama_model);
-    if !ol_m.trim().is_empty() { cfg.ollama_model = ol_m.trim().to_string(); }
+    if !ol_m.trim().is_empty() {
+        cfg.ollama_model = ol_m.trim().to_string();
+    }
     let ol_u = from_c_str(ollama_url);
-    if !ol_u.trim().is_empty() { cfg.ollama_url = ol_u.trim().to_string(); }
+    if !ol_u.trim().is_empty() {
+        cfg.ollama_url = ol_u.trim().to_string();
+    }
 
     cfg.voice_enabled = voice_enabled != 0;
     cfg.continuous_conversation = continuous_conversation != 0;
     cfg.tts_enabled = tts_enabled != 0;
+    cfg.computer_use_enabled = computer_use_enabled != 0;
     cfg.learning_enabled = learning_enabled != 0;
     cfg.suggestions_enabled = suggestions_enabled != 0;
 
+    // Avoid '&' in toast strings (Pango markup safety)
     let msg = match cfg.save(None) {
         Ok(_) => {
             let _ = Command::new("systemctl")
@@ -132,23 +148,74 @@ pub unsafe extern "C" fn gaza_save_settings(
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn();
-            "Settings saved & Gaza AI daemon reloaded."
+            "Settings saved and Gaza AI daemon reloaded."
         }
         Err(_) => "Failed to write Gaza AI config file.",
     };
     to_c_string(msg)
 }
 
+pub type AgentCallback = extern "C" fn(msg: *const c_char, done: c_int, user_data: *mut c_void);
+
+/// Run any user command or multi-step autonomous live-vision task asynchronously on a worker thread,
+/// streaming live step updates back to GTK4 without blocking the UI!
 #[no_mangle]
-pub unsafe extern "C" fn gaza_run_command(text: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn gaza_run_agent_async(
+    text: *const c_char,
+    cb: Option<AgentCallback>,
+    user_data: *mut c_void,
+) {
     let utterance = from_c_str(text);
+    let ud_addr = user_data as usize;
+    thread::spawn(move || {
+        let cfg = GazaAIConfig::load(None);
+        let mem = MemoryStore::new(None);
+        let mut exec = AgentExecutor::new(cfg, mem, false);
+        let res = exec.execute_request(&utterance, |step| {
+            if let Some(f) = cb {
+                let c_step = to_c_string(step);
+                f(c_step, 0, ud_addr as *mut c_void);
+                gaza_free_string(c_step);
+            }
+        });
+        if let Some(f) = cb {
+            let final_str = format!("[{}] {}", res.action, res.message);
+            let c_final = to_c_string(&final_str);
+            f(c_final, 1, ud_addr as *mut c_void);
+            gaza_free_string(c_final);
+        }
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn gaza_stop_agent() {
+    request_agent_stop();
+}
+
+#[no_mangle]
+pub extern "C" fn gaza_clear_chat() {
+    MemoryStore::new(None).clear_conversation();
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn gaza_get_ollama_status(
+    ollama_url: *const c_char,
+    ollama_model: *const c_char,
+) -> *mut c_char {
+    let url = from_c_str(ollama_url);
+    let model = from_c_str(ollama_model);
     let cfg = GazaAIConfig::load(None);
-    let mem = MemoryStore::new(None);
-    let brain = GazaAIBrain::new(cfg.clone(), Some(mem.clone()));
-    let mut ctrl = OSController::new(cfg, Some(mem), None, false);
-    let intent = brain.parse(&utterance);
-    let res = ctrl.execute(&intent.action, &intent.params, false);
-    to_c_string(&format!("[{}] {}", res.action, res.message))
+    let eff_url = if url.trim().is_empty() { cfg.ollama_url } else { url };
+    let eff_model = if model.trim().is_empty() { cfg.ollama_model } else { model };
+    let (_, status) = check_ollama_status(&eff_url, &eff_model);
+    to_c_string(&status)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn gaza_install_ollama_and_pull(ollama_model: *const c_char) -> *mut c_char {
+    let model = from_c_str(ollama_model);
+    let msg = launch_ollama_installer(&model);
+    to_c_string(&msg)
 }
 
 #[no_mangle]
