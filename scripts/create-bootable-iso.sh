@@ -148,10 +148,13 @@ grub-mkstandalone \
 # Place BOOTX64.EFI both inside the ISO /EFI/BOOT tree (for Rufus/Windows USB tools) and inside efi.img
 cp "${EFI_BOOT_FILE}" "${ISO_DIR}/EFI/BOOT/BOOTX64.EFI"
 
-dd if=/dev/zero of="${ISO_DIR}/boot/grub/efi.img" bs=1M count=16 status=none
-mformat -i "${ISO_DIR}/boot/grub/efi.img" -F ::
-mmd -i "${ISO_DIR}/boot/grub/efi.img" ::/EFI ::/EFI/BOOT
-mcopy -i "${ISO_DIR}/boot/grub/efi.img" "${EFI_BOOT_FILE}" ::/EFI/BOOT/BOOTX64.EFI
+# Format a spec-compliant FAT16 EFI System Partition (FAT32 requires >=32.5 MiB; OVMF rejects undersized FAT32)
+EFI_IMG="${WORK_DIR}/efi.img"
+rm -f "${EFI_IMG}"
+dd if=/dev/zero of="${EFI_IMG}" bs=1M count=16 status=none
+mkfs.vfat -F 16 -n GAZAOS_EFI "${EFI_IMG}"
+mmd -i "${EFI_IMG}" ::/EFI ::/EFI/BOOT
+mcopy -i "${EFI_IMG}" "${EFI_BOOT_FILE}" ::/EFI/BOOT/BOOTX64.EFI
 
 log "Building Legacy BIOS (i386-pc) El Torito boot image with grub-mkimage..."
 BIOS_CORE="${WORK_DIR}/core.img"
@@ -189,9 +192,9 @@ xorriso \
         --grub2-boot-info \
         --grub2-mbr /usr/lib/grub/i386-pc/boot_hybrid.img \
     -eltorito-alt-boot \
-        -e boot/grub/efi.img \
+        -e '--interval:appended_partition_2:all::' \
         -no-emul-boot \
-    -append_partition 2 0xef "${ISO_DIR}/boot/grub/efi.img" \
+    -append_partition 2 0xef "${EFI_IMG}" \
     -isohybrid-gpt-basdat \
     "${ISO_DIR}"
 

@@ -103,7 +103,7 @@ jobs:
           (cd dist && sha256sum -c *.sha256)
 
           ISO_FILE="$(ls dist/*.iso | head -n 1)"
-          xorriso -indev "${ISO_FILE}" -ls /boot/grub /casper /EFI/BOOT /.disk
+          xorriso -indev "${ISO_FILE}" -report_el_torito plain -report_system_area plain -ls /boot/grub /casper /EFI/BOOT /.disk
 
           # Smoke-test booting in QEMU Legacy BIOS (same mode as VirtualBox default) and UEFI (OVMF pflash)
           # Sends Down, Down, Enter to select "Verbose / Serial Console" entry from GRUB menu
@@ -136,9 +136,9 @@ jobs:
             }
 
             if [[ "${mode}" == "uefi" ]]; then
-              sleep 9
+              sleep 7
             else
-              sleep 6
+              sleep 5
             fi
             send_grub_serial_select
 
