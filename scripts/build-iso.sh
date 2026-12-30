@@ -22,7 +22,7 @@ if [[ "${EUID}" -ne 0 ]]; then
     exit 1
 fi
 
-REQUIRED_CMDS=(debootstrap mksquashfs xorriso grub-mkstandalone mformat mmd mcopy cargo python3)
+REQUIRED_CMDS=(debootstrap mksquashfs xorriso grub-mkstandalone grub-mkimage mformat mmd mcopy cargo python3)
 for cmd in "${REQUIRED_CMDS[@]}"; do
     if ! command -v "${cmd}" >/dev/null 2>&1; then
         err "Missing required host tool: ${cmd}"

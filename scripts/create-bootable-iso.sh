@@ -15,9 +15,15 @@ DIST_DIR="${DIST_DIR:-${ROOT_DIR}/dist}"
 log() { echo -e "\033[1;32m[GazaOS ISO]\033[0m $*"; }
 
 rm -rf "${ISO_DIR}"
-mkdir -p "${ISO_DIR}/casper" "${ISO_DIR}/boot/grub/themes/gazaos" "${ISO_DIR}/.disk" "${DIST_DIR}"
+mkdir -p \
+    "${ISO_DIR}/casper" \
+    "${ISO_DIR}/boot/grub/themes/gazaos" \
+    "${ISO_DIR}/boot/grub/fonts" \
+    "${ISO_DIR}/EFI/BOOT" \
+    "${ISO_DIR}/.disk" \
+    "${DIST_DIR}"
 
-# ISO metadata markers used by casper and Ubuntu tools
+# ISO metadata markers used by casper, Ubuntu tools, and GRUB search --file
 echo "${OS_PRETTY_NAME} - Release ${ARCH} ($(date -u +%Y%m%d))" > "${ISO_DIR}/.disk/info"
 touch "${ISO_DIR}/.disk/base_installable"
 echo "full_cd/single" > "${ISO_DIR}/.disk/cd_type"
@@ -44,20 +50,45 @@ mksquashfs "${CHROOT_DIR}" "${ISO_DIR}/casper/filesystem.squashfs" \
 
 du -sx --block-size=1 "${CHROOT_DIR}" | cut -f1 > "${ISO_DIR}/casper/filesystem.size"
 
-log "Installing GazaOS GRUB2 graphical theme and Live boot menu..."
+log "Installing GRUB2 BIOS/UEFI modules, fonts, GazaOS theme, and Live boot menu..."
+# Copy full GRUB module trees so insmod works cleanly in both Legacy BIOS (VirtualBox) and UEFI
+cp -a /usr/lib/grub/i386-pc "${ISO_DIR}/boot/grub/"
+cp -a /usr/lib/grub/x86_64-efi "${ISO_DIR}/boot/grub/"
+
+if [[ -f /usr/share/grub/unicode.pf2 ]]; then
+    cp -a /usr/share/grub/unicode.pf2 "${ISO_DIR}/boot/grub/fonts/unicode.pf2"
+fi
+
+# Generate crisp .pf2 fonts for GazaOS theme if grub-mkfont & DejaVu TTF are present
+if command -v grub-mkfont >/dev/null 2>&1; then
+    for ttf in /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf; do
+        if [[ -f "${ttf}" ]]; then
+            base="$(basename "${ttf}" .ttf)"
+            for sz in 12 14 16 28; do
+                grub-mkfont -s "${sz}" -o "${ISO_DIR}/boot/grub/themes/gazaos/${base}-${sz}.pf2" "${ttf}" || true
+            done
+        fi
+    done
+fi
+
 cp -a "${ROOT_DIR}/branding/grub/gazaos/." "${ISO_DIR}/boot/grub/themes/gazaos/"
 
 cat > "${ISO_DIR}/boot/grub/grub.cfg" <<EOF
-insmod all_video
-insmod gfxterm
-insmod png
-insmod jpeg
-set gfxmode=auto
-terminal_output gfxterm
-
-set theme=/boot/grub/themes/gazaos/theme.txt
-set timeout=10
 set default=0
+set timeout=8
+
+if loadfont /boot/grub/fonts/unicode.pf2 ; then
+    insmod all_video
+    insmod gfxterm
+    insmod gfxmenu
+    insmod png
+    insmod jpeg
+    set gfxmode=auto
+    terminal_output gfxterm
+    if [ -f /boot/grub/themes/gazaos/theme.txt ]; then
+        set theme=/boot/grub/themes/gazaos/theme.txt
+    fi
+fi
 
 menuentry "Try or Install ${OS_PRETTY_NAME}" {
     set gfxpayload=keep
@@ -68,6 +99,11 @@ menuentry "Try or Install ${OS_PRETTY_NAME}" {
 menuentry "${OS_PRETTY_NAME} (Safe Graphics)" {
     set gfxpayload=keep
     linux /casper/vmlinuz boot=casper nomodeset ---
+    initrd /casper/initrd
+}
+
+menuentry "${OS_PRETTY_NAME} (Verbose / Serial Console)" {
+    linux /casper/vmlinuz boot=casper console=ttyS0,115200 console=tty0 ---
     initrd /casper/initrd
 }
 
@@ -84,12 +120,20 @@ if [ "\${grub_platform}" = "efi" ]; then
 fi
 EOF
 
-# Embedded config locating the ISO by volume label
-EMBED_CFG="${WORK_DIR}/grub-embed.cfg"
-cat > "${EMBED_CFG}" <<EOF
-search --no-floppy --set=root --label ${ISO_VOLUME_ID}
+# Early GRUB configs: locate ISO reliably via /.disk/info (works on VirtualBox BIOS, UEFI, QEMU & USB)
+EFI_EMBED_CFG="${WORK_DIR}/grub-efi-embed.cfg"
+cat > "${EFI_EMBED_CFG}" <<EOF
+search --no-floppy --set=root --file /.disk/info
 set prefix=(\$root)/boot/grub
-configfile /boot/grub/grub.cfg
+configfile (\$root)/boot/grub/grub.cfg
+EOF
+
+BIOS_EMBED_CFG="${WORK_DIR}/grub-bios-embed.cfg"
+cat > "${BIOS_EMBED_CFG}" <<EOF
+search --no-floppy --set=root --file /.disk/info
+set prefix=(\$root)/boot/grub
+insmod normal
+normal
 EOF
 
 log "Building UEFI (x86_64-efi) El Torito boot image..."
@@ -99,23 +143,26 @@ grub-mkstandalone \
     --output="${EFI_BOOT_FILE}" \
     --locales="" \
     --fonts="" \
-    "boot/grub/grub.cfg=${EMBED_CFG}"
+    "boot/grub/grub.cfg=${EFI_EMBED_CFG}"
 
-dd if=/dev/zero of="${ISO_DIR}/boot/grub/efi.img" bs=1M count=10 status=none
+# Place BOOTX64.EFI both inside the ISO /EFI/BOOT tree (for Rufus/Windows USB tools) and inside efi.img
+cp "${EFI_BOOT_FILE}" "${ISO_DIR}/EFI/BOOT/BOOTX64.EFI"
+
+dd if=/dev/zero of="${ISO_DIR}/boot/grub/efi.img" bs=1M count=16 status=none
 mformat -i "${ISO_DIR}/boot/grub/efi.img" -F ::
 mmd -i "${ISO_DIR}/boot/grub/efi.img" ::/EFI ::/EFI/BOOT
 mcopy -i "${ISO_DIR}/boot/grub/efi.img" "${EFI_BOOT_FILE}" ::/EFI/BOOT/BOOTX64.EFI
 
-log "Building Legacy BIOS (i386-pc) El Torito boot image..."
+log "Building Legacy BIOS (i386-pc) El Torito boot image with grub-mkimage..."
 BIOS_CORE="${WORK_DIR}/core.img"
-grub-mkstandalone \
+grub-mkimage \
     --format=i386-pc \
     --output="${BIOS_CORE}" \
-    --install-modules="linux normal iso9660 biosdisk memdisk search tar ls" \
-    --modules="linux normal iso9660 biosdisk search" \
-    --locales="" \
-    --fonts="" \
-    "boot/grub/grub.cfg=${EMBED_CFG}"
+    --prefix=/boot/grub \
+    --config="${BIOS_EMBED_CFG}" \
+    biosdisk iso9660 part_gpt part_msdos fat \
+    search search_fs_file search_label \
+    normal configfile linux test echo
 
 cat /usr/lib/grub/i386-pc/cdboot.img "${BIOS_CORE}" > "${ISO_DIR}/boot/grub/bios.img"
 
