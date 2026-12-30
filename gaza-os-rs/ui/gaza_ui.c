@@ -779,7 +779,7 @@ static void activate_welcome(GtkApplication *app, gpointer user_data) {
         set_group_title_plain(ig, "Live Session");
         GtkWidget *irow = adw_action_row_new();
         set_row_title_plain(irow, "Install GazaOS 26.04 LTS to Disk");
-        set_row_subtitle_plain(irow, "Launch the Calamares installer to permanently install GazaOS");
+        set_row_subtitle_plain(ADW_ACTION_ROW(irow), "Launch the Calamares installer to permanently install GazaOS");
         GtkWidget *ibtn = gtk_button_new_with_label("Install Now");
         gtk_widget_set_valign(ibtn, GTK_ALIGN_CENTER);
         gtk_widget_add_css_class(ibtn, "suggested-action");
@@ -796,7 +796,7 @@ static void activate_welcome(GtkApplication *app, gpointer user_data) {
 
     GtkWidget *ai_row = adw_action_row_new();
     set_row_title_plain(ai_row, "Gaza AI Voice Assistant (\"Hey Gaza\")");
-    set_row_subtitle_plain(ai_row, "Continuous all-languages voice control with Claude 5.6, Gemini 4, GPT-6.2 & Ollama");
+    set_row_subtitle_plain(ADW_ACTION_ROW(ai_row), "Continuous all-languages voice control with Claude 5.6, Gemini 4, GPT-6.2 & Ollama");
     GtkWidget *ai_btn = gtk_button_new_with_label("Open Gaza AI");
     gtk_widget_set_valign(ai_btn, GTK_ALIGN_CENTER);
     gtk_widget_add_css_class(ai_btn, "suggested-action");
@@ -806,7 +806,7 @@ static void activate_welcome(GtkApplication *app, gpointer user_data) {
 
     GtkWidget *th_row = adw_action_row_new();
     set_row_title_plain(th_row, "Desktop Appearance");
-    set_row_subtitle_plain(th_row, "Switch between sunlit Mediterranean Day and Midnight Night themes");
+    set_row_subtitle_plain(ADW_ACTION_ROW(th_row), "Switch between sunlit Mediterranean Day and Midnight Night themes");
     GtkWidget *th_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     gtk_widget_set_valign(th_box, GTK_ALIGN_CENTER);
     GtkWidget *lbtn = gtk_button_new_with_label("Day");
@@ -820,7 +820,7 @@ static void activate_welcome(GtkApplication *app, gpointer user_data) {
 
     GtkWidget *sw_row = adw_action_row_new();
     set_row_title_plain(sw_row, "Software Center (Flathub Enabled)");
-    set_row_subtitle_plain(sw_row, "Install thousands of verified Flatpak & native apps");
+    set_row_subtitle_plain(ADW_ACTION_ROW(sw_row), "Install thousands of verified Flatpak & native apps");
     GtkWidget *sw_btn = gtk_button_new_with_label("Open Software");
     gtk_widget_set_valign(sw_btn, GTK_ALIGN_CENTER);
     g_signal_connect(sw_btn, "clicked", G_CALLBACK(on_spawn_btn), (gpointer)"gnome-software");
@@ -829,7 +829,7 @@ static void activate_welcome(GtkApplication *app, gpointer user_data) {
 
     GtkWidget *sys_row = adw_action_row_new();
     set_row_title_plain(sys_row, "System Settings & Tweaks");
-    set_row_subtitle_plain(sys_row, "Configure Wi-Fi, displays, extensions, and keyboard shortcuts");
+    set_row_subtitle_plain(ADW_ACTION_ROW(sys_row), "Configure Wi-Fi, displays, extensions, and keyboard shortcuts");
     GtkWidget *sys_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     gtk_widget_set_valign(sys_box, GTK_ALIGN_CENTER);
     GtkWidget *sbtn = gtk_button_new_with_label("Settings");

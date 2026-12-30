@@ -23,7 +23,17 @@ fn main() {
     let cflags = String::from_utf8_lossy(&cflags_out.stdout);
 
     let mut cc_ui = Command::new("gcc");
-    cc_ui.args(["-O2", "-fPIC", "-Wall", "-Wextra", "-c", "ui/gaza_ui.c", "-o"]);
+    cc_ui.args([
+        "-O2",
+        "-fPIC",
+        "-Wall",
+        "-Wextra",
+        "-Werror=incompatible-pointer-types",
+        "-Werror=implicit-function-declaration",
+        "-c",
+        "ui/gaza_ui.c",
+        "-o",
+    ]);
     cc_ui.arg(&ui_obj);
     for flag in cflags.split_whitespace() {
         cc_ui.arg(flag);
@@ -34,7 +44,17 @@ fn main() {
     );
 
     let cc_uinput = Command::new("gcc")
-        .args(["-O2", "-fPIC", "-Wall", "-Wextra", "-c", "input/gaza_uinput.c", "-o"])
+        .args([
+            "-O2",
+            "-fPIC",
+            "-Wall",
+            "-Wextra",
+            "-Werror=incompatible-pointer-types",
+            "-Werror=implicit-function-declaration",
+            "-c",
+            "input/gaza_uinput.c",
+            "-o",
+        ])
         .arg(&uinput_obj)
         .status()
         .expect("Failed to invoke gcc for gaza_uinput.c");
